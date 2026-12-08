@@ -4,3 +4,4 @@ pandas
 pyyaml
 srtm.py
 pytest
+matplotlib

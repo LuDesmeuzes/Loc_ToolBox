@@ -331,6 +331,34 @@ existing profile: `nll_<profile>.in` (`TRANS`,
 `GTFILES` to the same folder) and `NLL.<profile>.conf` (same `TRANS`,
 `LOCGRID`, `LOCSEARCH`, `LOCMETH`…, `LOCTOPO_SURFACE`).
 
+### A 1D model taken from the 3D model: `modele_1d_depuis_3d.py`
+
+For a zone without a good 1D model, or to compare, the script derives a
+layered 1D model from the 3D model (`paths.model_file`):
+
+```bash
+python modele_1d_depuis_3d.py --nom alpes_sud_3d1d --lat 43.9 45.1 --lon 4.5 7.6 \
+    --sismicite <racine>/donnees/catalogues/scprod_2010_2026.txt \
+    --comparer modeles_vitesse/alpes_labo.txt modeles_vitesse/alpes_paul2001.txt
+```
+
+It takes the vertical profiles of the 3D model in the zone (except those
+at sea), computes the median profile from 0 to `--prof-max` km (default
+60), then splits it into `--couches` layers (default 6). Each layer's
+velocity is the harmonic mean of the median profile, which preserves the
+vertical travel time. With `--sismicite` (fdsnws-event text catalogue, or
+a CSV with `latitude`/`longitude` such as `localisations.csv`), it keeps
+only the profiles with at least `--min-voisins` earthquakes (default 30)
+within `--rayon` km (default 10): the model then represents where the
+earthquakes are, not the whole zone.
+
+Outputs in `<racine>/modeles_vitesse/` (or `--sortie`): `<nom>.txt`, to
+pass to `creer_profil.py --modele`, `<nom>_mediane.csv` (median profile
+and 10–90 % quantiles) and `<nom>.png` (zone profiles, median, layered
+model and `--comparer` models; needs matplotlib). The script also prints
+the misfit to the median profile for 3 to 10 layers, to choose
+`--couches`.
+
 ## Launching a run: `nll_run.py`
 
 `nll_run.py` locates the events of a period with NLL on the command line,
@@ -777,6 +805,7 @@ Loc_ToolBox/
 ├── installer_nll.py           ← downloads and compiles NonLinLoc into <racine>/bin
 ├── choisir_zone.html          ← map: draw the area, get the creer_profil.py command
 ├── creer_profil.py            ← new 1D or 3D profile + region configuration
+├── modele_1d_depuis_3d.py     ← layered 1D model derived from the 3D model over a zone
 ├── nll_run.py                 ← local NLL run: profile × period
 ├── hyp_vers_csv.py            ← a run's .hyp → localisations.csv (without running NLLoc again)
 ├── fetch_picks.py             ← picks for a period from the server (fdsnws)

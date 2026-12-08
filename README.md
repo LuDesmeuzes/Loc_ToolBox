@@ -333,6 +333,34 @@ prendre exemple sur un profil existant : `nll_<profil>.in` (`TRANS`,
 pointant `GTFILES` vers le même dossier) et `NLL.<profil>.conf` (même
 `TRANS`, `LOCGRID`, `LOCSEARCH`, `LOCMETH`…, `LOCTOPO_SURFACE`).
 
+### Un modèle 1D tiré du modèle 3D : `modele_1d_depuis_3d.py`
+
+Pour une zone sans bon modèle 1D, ou pour comparer, le script tire un
+modèle 1D en couches du modèle 3D (`paths.model_file`) :
+
+```bash
+python modele_1d_depuis_3d.py --nom alpes_sud_3d1d --lat 43.9 45.1 --lon 4.5 7.6 \
+    --sismicite <racine>/donnees/catalogues/scprod_2010_2026.txt \
+    --comparer modeles_vitesse/alpes_labo.txt modeles_vitesse/alpes_paul2001.txt
+```
+
+Il prend les profils verticaux du modèle 3D dans la zone (sans ceux en
+mer), calcule le profil médian de 0 à `--prof-max` km (défaut 60), puis
+le découpe en `--couches` couches (défaut 6). La vitesse de chaque couche
+est la moyenne harmonique du profil médian, ce qui conserve le temps de
+trajet vertical. Avec `--sismicite` (catalogue texte fdsnws-event, ou CSV
+avec `latitude`/`longitude` comme `localisations.csv`), il ne garde que
+les profils qui ont au moins `--min-voisins` séismes (défaut 30) à moins de
+`--rayon` km (défaut 10) : le modèle représente alors l'endroit où sont
+les séismes, pas toute la zone.
+
+Sorties dans `<racine>/modeles_vitesse/` (ou `--sortie`) : `<nom>.txt`, à
+passer à `creer_profil.py --modele`, `<nom>_mediane.csv` (profil médian
+et quantiles 10–90 %) et `<nom>.png` (profils de la zone, médiane, modèle
+en couches et modèles `--comparer` ; il faut matplotlib). Le script
+affiche aussi l'écart au profil médian pour 3 à 10 couches, pour choisir
+`--couches`.
+
 ## Lancer un run : `nll_run.py`
 
 `nll_run.py` localise avec NLL en ligne de commande les événements d'une
@@ -779,6 +807,7 @@ Loc_ToolBox/
 ├── installer_nll.py           ← télécharge et compile NonLinLoc dans <racine>/bin
 ├── choisir_zone.html          ← carte : dessiner la zone, obtenir la commande creer_profil.py
 ├── creer_profil.py            ← nouveau profil 1D ou 3D + configuration de la région
+├── modele_1d_depuis_3d.py     ← modèle 1D en couches tiré du modèle 3D sur une zone
 ├── nll_run.py                 ← run NLL local : profil × période
 ├── hyp_vers_csv.py            ← .hyp d'un run → localisations.csv (sans relancer NLLoc)
 ├── fetch_picks.py             ← pointés d'une période depuis le serveur (fdsnws)
