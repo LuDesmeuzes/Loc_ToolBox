@@ -485,13 +485,21 @@ des XML journaliers des pointés ; sans elle, ce sont ceux de `config.yaml`.
 | --- | --- | --- |
 | `--profil` | Profil à installer (dossier de `<profils_dir>`) | obligatoire |
 | `--run` | Run dont prendre les stations, répétable | tous les runs du profil |
+| `--toutes-stations [KM]` | Ajoute toutes les stations actives de l'inventaire (fdsnws-station de la config) à moins de KM km de la grille de recherche, et calcule leurs grilles | non (100 km si l'option est donnée sans valeur) |
+| `--stations` | Avec `--toutes-stations` : seulement les stations de ce fichier (un code par ligne, `NET.STA`, ou sortie de `slinktool -L`) | toutes celles de l'inventaire |
 | `--utilisateur` | Identifiant sur la machine SeisComP | celui de l'ordinateur |
 | `--hote` | Machine SeisComP | `ist-oar.u-ga.fr` |
 | `--nllroot` | Dossier des profils sur la machine SeisComP | `/home/<utilisateur>/.seiscomp/nll` |
 | `--langue` | Langue d'`INSTALLER.txt` et des commentaires des `.cfg` : `fr` ou `en` | clé `langue` de la config, sinon `fr` |
 
-Seules les grilles des stations pointées dans les runs du profil sont
-copiées : lancer d'abord `nll_run.py --grilles` sur la période voulue. Le
+Par défaut, seules les grilles des stations pointées dans les runs du
+profil sont copiées : lancer d'abord `nll_run.py --grilles` sur la période
+voulue. Pour une localisation automatique en temps réel, ajouter
+`--toutes-stations` : NLL pourra utiliser toute station pointée par le
+picker, y compris hors de la zone du profil, et les runs ne sont plus
+obligatoires. Pour un modèle 1D, chaque grille de station porte jusqu'à
+`--distance-max` km (`creer_profil.py`) : une station dont la grille
+n'atteint pas tout le volume de recherche est signalée. Le
 dossier `<racine>/export_seiscomp/<profil>/` contient :
 
 | Fichier | Contenu |

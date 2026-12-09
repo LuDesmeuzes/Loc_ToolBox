@@ -487,9 +487,16 @@ daily pick XML files; without it, those from `config.yaml` are used.
 | `--hote` | SeisComP machine | `ist-oar.u-ga.fr` |
 | `--nllroot` | Profiles folder on the SeisComP machine | `/home/<user>/.seiscomp/nll` |
 | `--langue` | Language of `INSTALLER.txt` and of the `.cfg` comments: `fr` or `en` | `langue` key of the config, otherwise `fr` |
+| `--toutes-stations [KM]` | Adds every active station of the inventory (fdsnws-station of the config) within KM km of the search grid, and computes their grids | no (100 km when given without a value) |
+| `--stations` | With `--toutes-stations`: only the stations of this file (one code per line, `NET.STA`, or `slinktool -L` output) | all those of the inventory |
 
-Only the grids of stations picked in the profile's runs are copied: run
-`nll_run.py --grilles` on the desired period first. The folder
+By default, only the grids of stations picked in the profile's runs are
+copied: run `nll_run.py --grilles` on the desired period first. For real-time
+automatic location, add `--toutes-stations`: NLL can then use any station
+picked by the picker, including outside the profile's area, and runs are no
+longer required. With a 1D model, each station grid reaches `--distance-max`
+km (`creer_profil.py`): a station whose grid does not cover the whole search
+volume is reported. The folder
 `<racine>/export_seiscomp/<profile>/` contains:
 
 | File | Content |

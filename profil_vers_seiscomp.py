@@ -16,9 +16,17 @@ sans les recalculer. Pour relocaliser avec screloc toute la période des
 runs, les XML journaliers des pointés (cache de fetch_picks.py,
 fetch.cache_dir : passer la configuration de la région en --config) sont
 joints, avec un screloc.cfg : screloc repart des mêmes origines et des
-mêmes pointés que nll_run.py. Seules les grilles des stations pointées dans les runs
-du profil sont copiées (tous les runs de <run.runs_dir> dont run.yaml
-nomme ce profil, ou ceux de --run).
+mêmes pointés que nll_run.py. Par défaut, seules les grilles des stations pointées
+dans les runs du profil sont copiées (tous les runs de <run.runs_dir> dont
+run.yaml nomme ce profil, ou ceux de --run).
+
+--toutes-stations [KM] ajoute toutes les stations actives de l'inventaire
+(fdsnws-station de la config) à moins de KM km (100 par défaut) de la grille
+de recherche, et calcule leurs grilles manquantes (Grid2Time) : en temps
+réel, NLL peut alors utiliser toute station pointée par scautopick, y compris
+hors de la zone. --stations FICHIER limite cet ajout aux stations du fichier
+(par exemple la sortie de slinktool -L : les stations reçues du seedlink).
+Les runs ne sont alors plus obligatoires.
 
 Le fichier de contrôle est autonome : les fichiers qu'il cite (topographie,
 y compris celle d'un autre profil) sont copiés dans le dossier et cités par
@@ -55,12 +63,18 @@ Utilisation :
     python profil_vers_seiscomp.py --config <config de la région> --profil <profil>
     python profil_vers_seiscomp.py --config <config de la région> --profil <profil> \\
         --run <run>
+    python profil_vers_seiscomp.py --config <config de la région> --profil <profil> \\
+        --toutes-stations 100 --stations stations_seedlink.txt
 """
 
 import argparse
 import getpass
 import re
+import io
 import shutil
+import tempfile
+import urllib.parse
+import urllib.request
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -68,8 +82,9 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from nll_common import LANGUES, AzimuthalEquidistant, load_config, log, output_language
-from nll_run import keyword_values, read_grid_control, stations_used, time_grid_root
+from nll_common import LANGUES, AzimuthalEquidistant, load_config, log, output_language, require_nll
+from nll_run import (keyword_values, make_time_grids, read_grid_control, read_profile_conf,
+                     stations_used, time_grid_root)
 
 
 def profile_runs(runs_dir, profil, names=None):
@@ -101,6 +116,85 @@ def run_stations(run_dir):
     if phases.exists():
         return set(pd.read_csv(phases, usecols=["station"])["station"])
     raise SystemExit(f"Ni pointés ni phases.csv pour le run {run_dir}")
+
+
+def read_station_list(path):
+    """
+    Codes de stations d'un fichier : un code par ligne, NET.STA, ou sortie de
+    slinktool -L (« NET STA description »). Lignes vides et # ignorées.
+    """
+    codes = set()
+    for line in Path(path).read_text().splitlines():
+        parts = line.split()
+        if not parts or parts[0].startswith("#"):
+            continue
+        if "." in parts[0]:
+            codes.add(parts[0].split(".")[1])
+        elif len(parts) > 1 and len(parts[0]) <= 2:
+            codes.add(parts[1])
+        else:
+            codes.add(parts[0])
+    return codes
+
+
+def km_to_rectangle(lat, lon, region):
+    """Distance approchée (km) d'un point au rectangle (lat_min, lon_min, lat_max, lon_max), 0 dedans."""
+    lat_min, lon_min, lat_max, lon_max = region
+    clat, clon = np.clip(lat, lat_min, lat_max), np.clip(lon, lon_min, lon_max)
+    dy = (lat - clat) * 111.2
+    dx = (lon - clon) * 111.2 * np.cos(np.radians((lat + clat) / 2))
+    return np.hypot(dx, dy)
+
+
+def parse_inventory(text):
+    """Texte fdsnws-station (level=station) → {code: (lat, lon, altitude_km)}, première ligne par code."""
+    if not text.strip():
+        return {}
+    inv = pd.read_csv(io.StringIO(text), sep="|")
+    inv.columns = [c.strip().lstrip("#") for c in inv.columns]
+    inv = inv.drop_duplicates("Station")
+    return {r.Station: (float(r.Latitude), float(r.Longitude), float(r.Elevation) / 1000.0)
+            for r in inv.itertuples()}
+
+
+def inventory_near(url, region, margin_km, day):
+    """
+    Stations de l'inventaire actives le jour day (époque ouverte ou finissant
+    après) à moins de margin_km km du rectangle region : {code: (lat, lon, alt_km)}.
+    """
+    lat_min, lon_min, lat_max, lon_max = region
+    dlat = margin_km / 111.2
+    dlon = margin_km / (111.2 * np.cos(np.radians(max(abs(lat_min), abs(lat_max)))))
+    params = {"level": "station", "format": "text", "endafter": day.isoformat(),
+              "minlatitude": f"{lat_min - dlat:.3f}", "maxlatitude": f"{lat_max + dlat:.3f}",
+              "minlongitude": f"{lon_min - dlon:.3f}", "maxlongitude": f"{lon_max + dlon:.3f}"}
+    with urllib.request.urlopen(f"{url}?{urllib.parse.urlencode(params)}", timeout=120) as resp:
+        text = resp.read().decode() if resp.status != 204 else ""
+    return {s: c for s, c in parse_inventory(text).items()
+            if km_to_rectangle(c[0], c[1], region) <= margin_km}
+
+
+def beyond_2d_grid(grid_control, conf_lines, coords):
+    """
+    Modèle 1D (grilles 2D) : stations dont la grille, limitée à la distance du
+    modèle .mod, n'atteint pas le coin le plus éloigné de LOCGRID ; [] en 3D.
+    """
+    if "GRID2D" not in grid_control["gtmode"]:
+        return []
+    head = Path(f"{grid_control['model_root']}.P.mod.hdr").read_text().split()
+    reach = (int(head[1]) - 1) * float(head[7])
+    trans = keyword_values(conf_lines, "TRANS")
+    nx, ny, _, x0, y0, _, dx, dy, _ = (float(v) for v in keyword_values(conf_lines, "LOCGRID")[:9])
+    corners_x = np.array([x0, x0 + (nx - 1) * dx])
+    corners_y = np.array([y0, y0 + (ny - 1) * dy])
+    proj = AzimuthalEquidistant(float(trans[3]), float(trans[2]))
+    far = []
+    for s, (lat, lon, _) in sorted(coords.items()):
+        x, y = proj.forward(lon, lat)
+        dmax = np.hypot(np.abs(corners_x - x).max(), np.abs(corners_y - y).max())
+        if dmax > reach:
+            far.append(s)
+    return far
 
 
 def grid_files(grid_root, stations):
@@ -502,6 +596,41 @@ rsync -avz {login}:{dd}/sortie/ {runs_dir}/screloc_{profil}/
 """
 
 
+def add_inventory_stations(args, config, profils_dir, conf_path, grid_control, grid_root):
+    """
+    --toutes-stations : stations actives de l'inventaire près de la grille de
+    recherche (filtrées par --stations), grilles manquantes calculées ; renvoie
+    leurs codes.
+    """
+    if grid_control is None:
+        raise SystemExit(f"--toutes-stations : pas de GTFILES dans nll_{args.profil}.in")
+    conf_lines = read_profile_conf(conf_path, profils_dir)
+    region = locgrid_region(conf_lines)
+    coords = inventory_near(config["fetch"]["fdsnws_station_url"], region, args.toutes_stations,
+                            date.today())
+    log(f"Inventaire : {len(coords)} stations actives à moins de {args.toutes_stations:g} km "
+        f"de la grille de recherche", 1)
+    if args.stations:
+        wanted = read_station_list(args.stations)
+        coords = {s: c for s, c in coords.items() if s in wanted}
+        log(f"{len(coords)} d'entre elles dans {args.stations} ({len(wanted)} stations)", 1)
+    far = beyond_2d_grid(grid_control, conf_lines, coords)
+    if far:
+        log(f"⚠ {len(far)} stations dont la grille n'atteint pas tout LOCGRID (recréer le profil "
+            f"avec un --distance-max plus grand) : {', '.join(far)}", 1)
+    missing = {ph: sorted(s for s in coords if not Path(f"{grid_root}.{ph}.{s}.time.hdr").exists())
+               for ph in ("P", "S")}
+    if any(missing.values()):
+        grid2time = require_nll(config).with_name("Grid2Time")
+        with tempfile.TemporaryDirectory() as work:
+            skipped = make_time_grids(grid_control, missing, coords, grid2time, Path(work))
+        for phase, codes in skipped.items():
+            if codes:
+                log(f"{phase} : {len(codes)} stations hors de la grille du modèle : "
+                    f"{', '.join(codes)}", 1)
+    return set(coords)
+
+
 def parse_args():
     parser = argparse.ArgumentParser(
         description="Prépare un profil local pour SeisComP (scolv, screloc, scrtdd).",
@@ -510,6 +639,12 @@ def parse_args():
     parser.add_argument("--profil", required=True, help="Nom du profil (dossier de run.profils_dir)")
     parser.add_argument("--run", action="append", metavar="NOM",
                         help="Run dont prendre les stations (répétable ; défaut : tous les runs du profil)")
+    parser.add_argument("--toutes-stations", type=float, nargs="?", const=100.0, metavar="KM",
+                        help="Ajouter toutes les stations actives de l'inventaire à moins de KM km "
+                             "de la grille de recherche (défaut : 100) et calculer leurs grilles")
+    parser.add_argument("--stations", metavar="FICHIER",
+                        help="Avec --toutes-stations : seulement les stations de ce fichier "
+                             "(un code par ligne, NET.STA, ou sortie de slinktool -L)")
     parser.add_argument("--utilisateur", default=getpass.getuser(),
                         help="Identifiant sur la machine SeisComP (défaut : celui de cette machine)")
     parser.add_argument("--hote", default="ist-oar.u-ga.fr",
@@ -549,14 +684,22 @@ def main():
     (out_dir / "time").mkdir(parents=True)
 
     log(f"Profil {args.profil} → {args.utilisateur}@{args.hote}:{remote_dir}")
+    if args.stations and args.toutes_stations is None:
+        raise SystemExit("--stations va avec --toutes-stations")
     runs = profile_runs(config["run"]["runs_dir"], args.profil, args.run)
-    if not runs:
+    if not runs and args.toutes_stations is None:
         raise SystemExit(f"Aucun run du profil {args.profil} dans {config['run']['runs_dir']} "
-                         "(nll_run.py d'abord, ou --run)")
-    stations = set().union(*(run_stations(r) for r in runs))
-    log(f"{len(runs)} runs, {len(stations)} stations pointées : {', '.join(r.name for r in runs)}", 1)
+                         "(nll_run.py d'abord, ou --run, ou --toutes-stations)")
+    stations = set().union(set(), *(run_stations(r) for r in runs))
+    if runs:
+        log(f"{len(runs)} runs, {len(stations)} stations pointées : "
+            f"{', '.join(r.name for r in runs)}", 1)
 
-    grid_root = time_grid_root(profile_dir, read_grid_control(profile_dir, profils_dir))
+    grid_control = read_grid_control(profile_dir, profils_dir)
+    grid_root = time_grid_root(profile_dir, grid_control)
+    if args.toutes_stations is not None:
+        stations |= add_inventory_stations(args, config, profils_dir, conf_path, grid_control,
+                                           grid_root)
     files, without = grid_files(grid_root, stations)
     if without:
         log(f"⚠ {len(without)} stations sans grille (ignorées par NLL, comme en local) : "

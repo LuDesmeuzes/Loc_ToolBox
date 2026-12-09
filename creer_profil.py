@@ -528,7 +528,10 @@ def main():
         f"OCT {' '.join(str(v) for v in geo['oct'])}", 1)
 
     (profile_dir / "model").mkdir(parents=True, exist_ok=True)
-    (profile_dir / "time").mkdir(exist_ok=True)
+    if (profile_dir / "time").exists():
+        # --force : les grilles de temps de l'ancien modèle ne doivent pas être réutilisées
+        shutil.rmtree(profile_dir / "time")
+    (profile_dir / "time").mkdir()
     if args.modele_3d:
         hdr = build_model_3d(profile_dir, base, model_file, box, geo["lat0"], geo["lon0"],
                              args.pas, geo["vg_zmax"], topo=not args.sans_topo)
