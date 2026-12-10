@@ -403,232 +403,178 @@ def scolv_cfg(profil, nllroot, block, pick_error, langue="fr", module="scolv"):
     ]) + block
 
 
-def installer_text(profil, login, nllroot, out_dir, n_stations, n_events, runs_dir, langue="fr"):
+def installer_text(profil, login, nllroot, out_dir, n_stations, n_events, runs_dir, langue="fr",
+                   runs=None):
     """
-    INSTALLER.txt : commandes à copier, sans commentaires (zsh). langue (fr,
-    en) ne change que les explications : les commandes sont les mêmes.
+    INSTALLER.txt : commandes à copier, sans commentaires (zsh). Le sommaire dit
+    quelles étapes suivre selon l'usage, chaque étape dit sur quelle machine la
+    lancer, et une alternative (cas A / cas B) est précédée de la commande qui
+    dit laquelle s'applique. langue (fr, en) ne change que les explications :
+    les commandes sont les mêmes.
     """
-    remote = f"{login}:{nllroot}/{profil}/"
-    dd = f"{nllroot}/{profil}/screloc"
-    if langue == "en":
-        title = f"Installing profile {profil} in scolv (NonLinLoc plugin)"
-        return f"""{title}
-{'=' * len(title)}
-Folder prepared by profil_vers_seiscomp.py: control file, travel time grids
-of {n_stations} stations, configuration. Nothing is written to the database.
+    en = langue == "en"
 
-1. Copy the folder to the SeisComP machine (from this machine):
+    def t(fr, english):
+        return english if en else fr
 
-ssh {login} "mkdir -p {nllroot}/output"
-rsync -avz {out_dir}/ {remote}
+    host = login.split("@")[-1]
+    pdir = f"{nllroot}/{profil}"
+    dd = f"{pdir}/screloc"
+    pc = t("[ton ordinateur]", "[your computer]")
+    sv = t(f"[serveur {host}]", f"[server {host}]")
+    runs = list(runs or [])
+    with_screloc = n_events > 0
+    title = t(f"Installer le profil {profil} sur {host}", f"Installing profile {profil} on {host}")
+    out = [title, "=" * len(title), t(
+        f"Dossier préparé par profil_vers_seiscomp.py : fichier de contrôle NLL, grilles\n"
+        f"de temps de {n_stations} stations, exemples de configuration. Ces commandes\n"
+        f"n'écrivent rien dans la base de données.",
+        f"Folder prepared by profil_vers_seiscomp.py: NLL control file, travel time\n"
+        f"grids of {n_stations} stations, configuration examples. These commands\n"
+        f"write nothing to the database."), ""]
+    out += [t("Étapes à suivre selon l'usage :", "Steps to follow, depending on the use:"),
+            t("  - localiser avec NonLinLoc dans scolv : étapes 1 à 4 ;",
+              "  - locating with NonLinLoc in scolv: steps 1 to 4;"),
+            t("  - relocaliser avec scrtdd (double différence) : étapes 1 et 5, puis le\n"
+              "    LANCER.txt de chaque relocalisation (scrtdd_inputs.py)" + (" ;" if with_screloc else "."),
+              "  - relocating with scrtdd (double difference): steps 1 and 5, then the\n"
+              "    LANCER.txt of each relocation (scrtdd_inputs.py)" + (";" if with_screloc else "."))]
+    if with_screloc:
+        out.append(t("  - comparer le serveur au local avec screloc : étapes 1, 6 et 7.",
+                     "  - comparing the server with the local runs using screloc: steps 1, 6 and 7."))
+    out += ["", t(
+        f"Où lancer les commandes : {pc} = la machine où tourne Loc_ToolBox ;\n"
+        f"{sv} = la machine SeisComP, après « ssh {login} ».",
+        f"Where to run the commands: {pc} = the machine running Loc_ToolBox;\n"
+        f"{sv} = the SeisComP machine, after \"ssh {login}\"."), ""]
 
-2. On the SeisComP machine, scolv configuration.
+    out += [t(f"1. {pc} Copier le dossier sur le serveur :", f"1. {pc} Copy the folder to the server:"), "",
+            f'ssh {login} "mkdir -p {nllroot}/output"',
+            f"rsync -avz {out_dir}/ {login}:{pdir}/", ""]
 
-   First installation (no ~/.seiscomp/scolv-NLL.cfg yet): copy the usual
-   configuration, then add the plugin and the profile.
+    out += [t(f"2. {sv} Configurer scolv. Il y a deux cas : la première commande dit lequel.",
+              f"2. {sv} Configure scolv. There are two cases: the first command tells which."), "",
+            "ls ~/.seiscomp/scolv-NLL.cfg", "",
+            t("   Cas A, « No such file or directory » : première installation. Copie de la\n"
+              "   configuration scolv habituelle (scolv-PROD.cfg), puis ajout du plugin et du profil :",
+              "   Case A, \"No such file or directory\": first installation. Copy of the usual\n"
+              "   scolv configuration (scolv-PROD.cfg), then the plugin and the profile are added:"), "",
+            "cp ~/.seiscomp/scolv-PROD.cfg ~/.seiscomp/scolv-NLL.cfg",
+            f"cat {pdir}/scolv-NLL.cfg >> ~/.seiscomp/scolv-NLL.cfg", "",
+            t("   Cas B, le fichier est affiché : il existe déjà, on n'y ajoute que ce profil.\n"
+              "   Ne pas lancer aussi les commandes du cas A.",
+              "   Case B, the file is listed: it already exists, only this profile is added.\n"
+              "   Do not also run the commands of case A."), "",
+            f"cat {pdir}/locnll_{profil}.cfg >> ~/.seiscomp/scolv-NLL.cfg",
+            f"sed -i 's/^NonLinLoc.profiles = .*/&, {profil}/' ~/.seiscomp/scolv-NLL.cfg", "",
+            t(f"   Dans les deux cas, contrôle : la liste doit contenir {profil}, une seule fois.",
+              f"   In both cases, check: the list must contain {profil}, exactly once."), "",
+            'grep "^NonLinLoc.profiles" ~/.seiscomp/scolv-NLL.cfg', ""]
 
-cp ~/.seiscomp/scolv-PROD.cfg ~/.seiscomp/scolv-NLL.cfg
-cat {nllroot}/{profil}/scolv-NLL.cfg >> ~/.seiscomp/scolv-NLL.cfg
+    out += [t(f"3. {sv} Lancer scolv avec cette configuration, depuis le dossier qui contient\n"
+              "   LaunchScolv.bash (celui d'où scolv est lancé d'habitude) :",
+              f"3. {sv} Start scolv with this configuration, from the folder that holds\n"
+              "   LaunchScolv.bash (the one scolv is usually started from):"), "",
+            "./LaunchScolv.bash NLL", ""]
 
-   Profile added to an existing scolv-NLL.cfg: the profile's lines, then
-   its name added to the NonLinLoc.profiles list.
+    step4 = [t(f"4. {sv} Essai dans scolv : ouvrir un événement de la zone, choisir le\n"
+               f"   localisateur NonLinLoc et le profil {profil}, puis Relocate.",
+               f"4. {sv} Test in scolv: open an event in the area, choose the NonLinLoc\n"
+               f"   locator and the profile {profil}, then Relocate.")]
+    if runs:
+        step4.append(t("   Comparer à la localisation locale du même événement, dans ce fichier\n"
+                       "   de ton ordinateur (une ligne par événement, colonne evid) :",
+                       "   Compare with the local location of the same event, in this file on\n"
+                       "   your computer (one line per event, column evid):"))
+        step4 += [f"     {runs_dir}/{r}/localisations.csv" for r in runs]
+    else:
+        step4.append(t("   Pas de run local pour ce profil : comparer à l'origine LOCSAT de l'événement.",
+                       "   No local run for this profile: compare with the event's LOCSAT origin."))
+    out += step4 + [""]
 
-cat {nllroot}/{profil}/locnll_{profil}.cfg >> ~/.seiscomp/scolv-NLL.cfg
-sed -i 's/^NonLinLoc.profiles = .*/&, {profil}/' ~/.seiscomp/scolv-NLL.cfg
-grep "^NonLinLoc.profiles" ~/.seiscomp/scolv-NLL.cfg
+    out += [t(f"5. {sv} scrtdd avec les mêmes grilles (plugin tttnll). Seulement pour relocaliser\n"
+              "   avec scrtdd. D'abord, le plugin doit être installé : la commande doit\n"
+              "   afficher tttnll.so. Sinon, s'adresser à l'administrateur du serveur.",
+              f"5. {sv} scrtdd with the same grids (tttnll plugin). Only for relocating with\n"
+              "   scrtdd. First, the plugin must be installed: the command must print\n"
+              "   tttnll.so. Otherwise, ask the server's administrator."), "",
+            "seiscomp exec bash -c 'ls $SEISCOMP_ROOT/share/plugins' | grep tttnll", "",
+            t("   Dossier de cache des formes d'onde, une fois par machine (par défaut, scrtdd\n"
+              "   l'écrit dans l'installation de SeisComP, souvent en lecture seule :\n"
+              "   « cacheDirectory: failed to create path »). Sans effet s'il est déjà réglé :",
+              "   Waveform cache folder, once per machine (by default, scrtdd writes it\n"
+              "   inside the SeisComP installation, often read-only:\n"
+              "   \"cacheDirectory: failed to create path\"). No effect if already set:"), "",
+            "mkdir -p ~/scrtdd/cache",
+            'grep -q "^performance.cacheDirectory" ~/.seiscomp/scrtdd.cfg || echo "performance.cacheDirectory = $HOME/scrtdd/cache" >> ~/.seiscomp/scrtdd.cfg',
+            'grep "^performance.cacheDirectory" ~/.seiscomp/scrtdd.cfg', "",
+            t("   Table de temps du profil. Il y a deux cas : la commande suivante dit lequel.",
+              "   The profile's travel time table. There are two cases: the next command tells which."), "",
+            'grep "^ttt.NLLGrid.tables" ~/.seiscomp/scrtdd.cfg', "",
+            t(f"   Si la liste affichée contient déjà {profil} : rien à faire.\n"
+              "   Cas A, rien ne s'affiche : première installation de tttnll.",
+              f"   If the list shown already contains {profil}: nothing to do.\n"
+              "   Case A, nothing is printed: first installation of tttnll."), "",
+            f"cat {pdir}/scrtdd-NLL.cfg >> ~/.seiscomp/scrtdd.cfg", "",
+            t("   Cas B, une liste s'affiche sans ce profil : ajout de la table. Ne pas\n"
+              "   lancer aussi la commande du cas A.",
+              "   Case B, a list is printed without this profile: the table is added. Do\n"
+              "   not also run the command of case A."), "",
+            f"cat {pdir}/scrtdd_{profil}.cfg >> ~/.seiscomp/scrtdd.cfg",
+            f"sed -i 's/^ttt.NLLGrid.tables = .*/&, {profil}/' ~/.seiscomp/scrtdd.cfg", "",
+            t(f"   Contrôle : la liste doit contenir {profil}, une seule fois.",
+              f"   Check: the list must contain {profil}, exactly once."), "",
+            'grep "^ttt.NLLGrid.tables" ~/.seiscomp/scrtdd.cfg', "",
+            t("   Les profils scrtdd qui utilisent cette table viennent de chaque relocalisation :\n"
+              "   scrtdd_inputs.py --run … --reloc … écrit le profil, les entrées et les\n"
+              "   commandes (LANCER.txt).",
+              "   The scrtdd profiles that use this table come from each relocation:\n"
+              "   scrtdd_inputs.py --run … --reloc … writes the profile, the inputs and\n"
+              "   the commands (LANCER.txt).")]
 
-3. Start scolv with this configuration:
-
-./LaunchScolv.bash NLL
-
-4. Test: open an event in the area, choose the NonLinLoc locator and the
-   profile {profil}, then Relocate. Compare with the local location of the
-   same event (runs/<run>/<run>.hyp).
-
-5. scrtdd with the same grids (tttnll plugin). Check that it is installed:
-
-seiscomp exec bash -c 'ls $SEISCOMP_ROOT/share/plugins' | grep tttnll
-
-   scrtdd cache folder (waveforms), once per machine: by default, scrtdd
-   writes it inside the SeisComP installation, often read-only
-   ("cacheDirectory: failed to create path").
-
-mkdir -p ~/scrtdd/cache
-grep -q "^performance.cacheDirectory" ~/.seiscomp/scrtdd.cfg || echo "performance.cacheDirectory = $HOME/scrtdd/cache" >> ~/.seiscomp/scrtdd.cfg
-grep "^performance.cacheDirectory" ~/.seiscomp/scrtdd.cfg
-
-   First installation (no tttnll in ~/.seiscomp/scrtdd.cfg yet):
-
-cat {nllroot}/{profil}/scrtdd-NLL.cfg >> ~/.seiscomp/scrtdd.cfg
-
-   Table added to a configuration that already has tttnll: path of the
-   grids, then the name added to the ttt.NLLGrid.tables list.
-
-cat {nllroot}/{profil}/scrtdd_{profil}.cfg >> ~/.seiscomp/scrtdd.cfg
-sed -i 's/^ttt.NLLGrid.tables = .*/&, {profil}/' ~/.seiscomp/scrtdd.cfg
-grep "^ttt.NLLGrid.tables" ~/.seiscomp/scrtdd.cfg
-
-   The scrtdd profiles that use this table come from each relocation:
-   scrtdd_inputs.py --run <run> --reloc <name> writes the profile, the
-   inputs and the commands (LANCER.txt).
-
-6. screloc over the whole period of the runs ({n_events} events), from the
-   same origins and picks as locally. Nothing is written to the database:
-   screloc reads the inventory from the database (-d) and writes XML.
-
-   screloc configuration, if it does not have one already (otherwise, add
-   the missing lines of {dd}.cfg by hand):
-
-ls ~/.seiscomp/screloc.cfg
-cp {nllroot}/{profil}/screloc.cfg ~/.seiscomp/screloc.cfg
-
-   Database connection (read from the scolv configuration): the second
-   command should print an address like mysql://…@…/seiscomp.
-
-BASE=$(grep -h "^database *=" ~/.seiscomp/scolv-PROD.cfg ~/.seiscomp/global.cfg | head -1 | cut -d= -f2- | xargs)
-echo "$BASE"
-
-   Relocation, one day after another (seiscomp exec loads the SeisComP
-   environment, without which the locnll plugin cannot be found):
-
-mkdir -p {dd}/sortie
-for f in {dd}/entree/*.xml; do seiscomp exec screloc -d "$BASE" --ep $f --origin-id-suffix .nll > {dd}/sortie/$(basename $f); done
-grep -o '<origin publicID="[^"]*\\.nll"' {dd}/sortie/*.xml | wc -l
-
-   The count should be {n_events}. Each output file contains the starting
-   origins and the relocated origins, whose ID is that of the starting
-   origin followed by .nll.
-
-7. Bring the outputs back (from this machine):
-
-rsync -avz {login}:{dd}/sortie/ {runs_dir}/screloc_{profil}/
-"""
-    return f"""Installation du profil {profil} dans scolv (plugin NonLinLoc)
-{'=' * (52 + len(profil))}
-Dossier préparé par profil_vers_seiscomp.py : fichier de contrôle, grilles de
-temps de {n_stations} stations, configuration. Rien n'est écrit en base.
-
-1. Copier le dossier sur la machine SeisComP (depuis cette machine) :
-
-ssh {login} "mkdir -p {nllroot}/output"
-rsync -avz {out_dir}/ {remote}
-
-2. Sur la machine SeisComP, configuration de scolv.
-
-   Première installation (pas encore de ~/.seiscomp/scolv-NLL.cfg) : copie
-   de la configuration habituelle, puis ajout du plugin et du profil.
-
-cp ~/.seiscomp/scolv-PROD.cfg ~/.seiscomp/scolv-NLL.cfg
-cat {nllroot}/{profil}/scolv-NLL.cfg >> ~/.seiscomp/scolv-NLL.cfg
-
-   Profil ajouté à un scolv-NLL.cfg existant : lignes du profil, puis son
-   nom ajouté à la liste NonLinLoc.profiles.
-
-cat {nllroot}/{profil}/locnll_{profil}.cfg >> ~/.seiscomp/scolv-NLL.cfg
-sed -i 's/^NonLinLoc.profiles = .*/&, {profil}/' ~/.seiscomp/scolv-NLL.cfg
-grep "^NonLinLoc.profiles" ~/.seiscomp/scolv-NLL.cfg
-
-3. Lancer scolv avec cette configuration :
-
-./LaunchScolv.bash NLL
-
-4. Essai : ouvrir un événement de la zone, choisir le localisateur
-   NonLinLoc et le profil {profil}, puis Relocate. Comparer à la
-   localisation locale du même événement (runs/<run>/<run>.hyp).
-
-5. scrtdd avec les mêmes grilles (plugin tttnll). Vérifier qu'il est là :
-
-seiscomp exec bash -c 'ls $SEISCOMP_ROOT/share/plugins' | grep tttnll
-
-   Dossier de cache de scrtdd (formes d'onde), une fois par machine : par
-   défaut, scrtdd l'écrit dans l'installation de SeisComP, souvent en
-   lecture seule (« cacheDirectory: failed to create path »).
-
-mkdir -p ~/scrtdd/cache
-grep -q "^performance.cacheDirectory" ~/.seiscomp/scrtdd.cfg || echo "performance.cacheDirectory = $HOME/scrtdd/cache" >> ~/.seiscomp/scrtdd.cfg
-grep "^performance.cacheDirectory" ~/.seiscomp/scrtdd.cfg
-
-   Première installation (pas encore de tttnll dans ~/.seiscomp/scrtdd.cfg) :
-
-cat {nllroot}/{profil}/scrtdd-NLL.cfg >> ~/.seiscomp/scrtdd.cfg
-
-   Table ajoutée à une configuration qui a déjà tttnll : chemin des
-   grilles, puis le nom ajouté à la liste ttt.NLLGrid.tables.
-
-cat {nllroot}/{profil}/scrtdd_{profil}.cfg >> ~/.seiscomp/scrtdd.cfg
-sed -i 's/^ttt.NLLGrid.tables = .*/&, {profil}/' ~/.seiscomp/scrtdd.cfg
-grep "^ttt.NLLGrid.tables" ~/.seiscomp/scrtdd.cfg
-
-   Les profils scrtdd qui utilisent cette table viennent de chaque relocalisation :
-   scrtdd_inputs.py --run <run> --reloc <nom> écrit le profil, les entrées
-   et les commandes (LANCER.txt).
-
-6. screloc sur toute la période des runs ({n_events} événements), à partir
-   des mêmes origines et pointés qu'en local. Rien n'est écrit en base :
-   screloc lit l'inventaire dans la base (-d) et écrit du XML.
-
-   Configuration de screloc, s'il n'en a pas déjà une (sinon, y ajouter à
-   la main les lignes de {dd}.cfg qui manquent) :
-
-ls ~/.seiscomp/screloc.cfg
-cp {nllroot}/{profil}/screloc.cfg ~/.seiscomp/screloc.cfg
-
-   Connexion à la base (lue dans la configuration de scolv) : la deuxième
-   commande doit afficher une adresse du type mysql://…@…/seiscomp.
-
-BASE=$(grep -h "^database *=" ~/.seiscomp/scolv-PROD.cfg ~/.seiscomp/global.cfg | head -1 | cut -d= -f2- | xargs)
-echo "$BASE"
-
-   Relocalisation, un jour après l'autre (seiscomp exec charge
-   l'environnement de SeisComP, sans quoi le plugin locnll est introuvable) :
-
-mkdir -p {dd}/sortie
-for f in {dd}/entree/*.xml; do seiscomp exec screloc -d "$BASE" --ep $f --origin-id-suffix .nll > {dd}/sortie/$(basename $f); done
-grep -o '<origin publicID="[^"]*\\.nll"' {dd}/sortie/*.xml | wc -l
-
-   Le compte doit donner {n_events}. Chaque fichier de sortie contient les
-   origines de départ et les origines relocalisées, dont l'identifiant est
-   celui de l'origine de départ suivi de .nll.
-
-7. Rapatrier les sorties (depuis cette machine) :
-
-rsync -avz {login}:{dd}/sortie/ {runs_dir}/screloc_{profil}/
-"""
-
-
-def add_inventory_stations(args, config, profils_dir, conf_path, grid_control, grid_root):
-    """
-    --toutes-stations : stations actives de l'inventaire près de la grille de
-    recherche (filtrées par --stations), grilles manquantes calculées ; renvoie
-    leurs codes.
-    """
-    if grid_control is None:
-        raise SystemExit(f"--toutes-stations : pas de GTFILES dans nll_{args.profil}.in")
-    conf_lines = read_profile_conf(conf_path, profils_dir)
-    region = locgrid_region(conf_lines)
-    coords = inventory_near(config["fetch"]["fdsnws_station_url"], region, args.toutes_stations,
-                            date.today())
-    log(f"Inventaire : {len(coords)} stations actives à moins de {args.toutes_stations:g} km "
-        f"de la grille de recherche", 1)
-    if args.stations:
-        wanted = read_station_list(args.stations)
-        coords = {s: c for s, c in coords.items() if s in wanted}
-        log(f"{len(coords)} d'entre elles dans {args.stations} ({len(wanted)} stations)", 1)
-    far = beyond_2d_grid(grid_control, conf_lines, coords)
-    if far:
-        log(f"⚠ {len(far)} stations dont la grille n'atteint pas tout LOCGRID (recréer le profil "
-            f"avec un --distance-max plus grand) : {', '.join(far)}", 1)
-    missing = {ph: sorted(s for s in coords if not Path(f"{grid_root}.{ph}.{s}.time.hdr").exists())
-               for ph in ("P", "S")}
-    if any(missing.values()):
-        grid2time = require_nll(config).with_name("Grid2Time")
-        with tempfile.TemporaryDirectory() as work:
-            skipped = make_time_grids(grid_control, missing, coords, grid2time, Path(work))
-        for phase, codes in skipped.items():
-            if codes:
-                log(f"{phase} : {len(codes)} stations hors de la grille du modèle : "
-                    f"{', '.join(codes)}", 1)
-    return set(coords)
+    if with_screloc:
+        out += ["", t(
+            f"6. {sv} screloc sur toute la période des runs ({n_events} événements), à partir\n"
+            "   des mêmes origines et pointés qu'en local. screloc lit l'inventaire dans la\n"
+            "   base (-d) et écrit du XML, sans rien écrire en base.",
+            f"6. {sv} screloc over the whole period of the runs ({n_events} events), from\n"
+            "   the same origins and picks as locally. screloc reads the inventory from\n"
+            "   the database (-d) and writes XML, without writing to the database."), "",
+            t("   Configuration de screloc. Si la première commande affiche le fichier, il\n"
+              "   existe déjà : la seconde ne l'écrase pas (cp -n) ; y ajouter alors à la main\n"
+              f"   les lignes de {pdir}/screloc.cfg qui manquent.",
+              "   screloc configuration. If the first command lists the file, it already\n"
+              "   exists: the second does not overwrite it (cp -n); then add by hand the\n"
+              f"   lines of {pdir}/screloc.cfg that are missing."), "",
+            "ls ~/.seiscomp/screloc.cfg",
+            f"cp -n {pdir}/screloc.cfg ~/.seiscomp/screloc.cfg", "",
+            t("   Connexion à la base, lue dans la configuration de scolv. La seconde commande\n"
+              "   doit afficher une adresse du type mysql://…@…/seiscomp ; si elle n'affiche\n"
+              "   rien, recopier à la main la ligne database de la configuration de scolv.\n"
+              "   À refaire après une reconnexion ssh : la variable disparaît avec la session.",
+              "   Database connection, read from the scolv configuration. The second command\n"
+              "   must print an address like mysql://…@…/seiscomp; if it prints nothing,\n"
+              "   copy the database line of the scolv configuration by hand.\n"
+              "   Redo it after reconnecting with ssh: the variable ends with the session."), "",
+            'BASE=$(grep -h "^database *=" ~/.seiscomp/scolv-PROD.cfg ~/.seiscomp/global.cfg | head -1 | cut -d= -f2- | xargs)',
+            'echo "$BASE"', "",
+            t("   Relocalisation, un jour après l'autre (seiscomp exec charge l'environnement de\n"
+              "   SeisComP, sans quoi le plugin locnll est introuvable). Les erreurs de screloc\n"
+              "   s'affichent pendant la boucle. Le compte final doit donner "
+              f"{n_events} ; chaque\n"
+              "   fichier de sortie contient les origines de départ et les relocalisées, dont\n"
+              "   l'identifiant est celui de l'origine de départ suivi de .nll.",
+              "   Relocation, one day after another (seiscomp exec loads the SeisComP\n"
+              "   environment, without which the locnll plugin cannot be found). screloc's\n"
+              f"   errors are printed during the loop. The final count must be {n_events}; each\n"
+              "   output file contains the starting origins and the relocated ones, whose ID\n"
+              "   is that of the starting origin followed by .nll."), "",
+            f"mkdir -p {dd}/sortie",
+            f'for f in {dd}/entree/*.xml; do seiscomp exec screloc -d "$BASE" --ep $f --origin-id-suffix .nll > {dd}/sortie/$(basename $f); done',
+            f"grep -o '<origin publicID=\"[^\"]*\\.nll\"' {dd}/sortie/*.xml | wc -l", "",
+            t(f"7. {pc} Rapatrier les sorties :", f"7. {pc} Bring the outputs back:"), "",
+            f"rsync -avz {login}:{dd}/sortie/ {runs_dir}/screloc_{profil}/"]
+    return "\n".join(out) + "\n"
 
 
 def parse_args():
@@ -739,7 +685,7 @@ def main():
     n_stations = len(stations) - len(without)
     (out_dir / "INSTALLER.txt").write_text(
         installer_text(args.profil, f"{args.utilisateur}@{args.hote}", nllroot, out_dir, n_stations,
-                       n_events, config["run"]["runs_dir"], langue))
+                       n_events, config["run"]["runs_dir"], langue, runs=[r.name for r in runs]))
 
     local = [p.name for p in out_dir.iterdir() if p.is_file() and p.suffix in (".conf", ".cfg")
              and re.search(re.escape(str(Path(config["racine"]))) + "|/Users/", p.read_text())]

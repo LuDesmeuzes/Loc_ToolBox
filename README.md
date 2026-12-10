@@ -513,7 +513,7 @@ dossier `<racine>/export_seiscomp/<profil>/` contient :
 | `scrtdd_<profil>.cfg` | La table seule (`ttt.NLLGrid.<profil>.tablePath`), à ajouter à une configuration scrtdd qui a déjà `tttnll` |
 | `screloc.cfg` | Configuration de screloc : plugin et profil, `reloc.locator = NonLinLoc`, `reloc.allowManualOrigins = true` (les origines de départ sont les LOCSAT manuelles) |
 | `screloc/entree/` | XML journaliers des périodes des runs, copiés du cache de `fetch_picks.py` |
-| `INSTALLER.txt` | Commandes à copier, dans l'ordre |
+| `INSTALLER.txt` | Commandes à copier. Un sommaire dit quelles étapes suivre selon l'usage (scolv : 1 à 4 ; scrtdd : 1 et 5 ; comparaison screloc : 1, 6 et 7), chaque étape dit où la lancer (`[ton ordinateur]` ou `[serveur …]`), et quand il faut choisir entre deux blocs (première installation ou ajout d'un profil), la commande qui précède dit lequel lancer |
 
 La configuration va dans `~/.seiscomp/scolv-NLL.cfg`, une copie de
 `scolv-PROD.cfg` : la configuration habituelle de scolv reste intacte, et
@@ -627,7 +627,7 @@ remplace une relocalisation existante, sorties rapatriées comprises) :
 | `eventlist_<run>.csv` | `origin,event` dans l'ordre des `id` : LocQuality relie ainsi les `id` scrtdd aux Event ID |
 | `scrtdd_<reloc>.cfg` | le profil scrtdd de la relocalisation (`profile.<reloc>.*`), à ajouter à `~/.seiscomp/scrtdd.cfg` |
 | `reloc.yaml` | run, période, modèle, modifications (`--set`), valeurs effectives, comptes (événements écartés par le tri), machine et dossiers |
-| `LANCER.txt` | **les commandes à copier, dans l'ordre** : copie, profil, formes d'onde, scrtdd, vérifications, rapatriement |
+| `LANCER.txt` | **les commandes à copier, dans l'ordre** : prérequis, copie, profil, connexion à la base, scrtdd, contrôle des formes d'onde (avec le seuil au-delà duquel faire l'étape suivante), téléchargement des formes d'onde manquantes si besoin, contrôles (valeurs de réglage attendues dans le log), rapatriement. Chaque étape dit où la lancer et commence, sur le serveur, par un `cd` |
 | `formes_onde_NN.post` | formes d'onde utiles à la corrélation croisée, au format POST des services FDSN : une fenêtre par événement et par station pointée, de 20 s avant le premier pointé à 40 s après le dernier (`--marge-avant`, `--marge-apres`) |
 | `telecharger_formes_onde.py` | copie du script du dépôt, à lancer sur le serveur si son archive n'a pas toutes les stations |
 
@@ -669,7 +669,7 @@ quand l'export fdsnws n'en donne pas.
   « Connection refused » en boucle). Si beaucoup de fenêtres manquent
   (ligne « Catalog waveform data: … not available N » du log), `telecharger_formes_onde.py` les rassemble dans
   une archive SDS dédiée, puis scrtdd la lit avec `-I sdsarchive://<archive>`
-  (étape 5 de `LANCER.txt`). Le script attribue chaque fenêtre à son centre
+  (étape 6 de `LANCER.txt`). Le script attribue chaque fenêtre à son centre
   de données public par le routage EIDA (CH → ETH, FR et 6F → RESIF…) ;
   celles des réseaux qu'aucun centre public ne sert (ex. 5C) sont extraites
   de l'archive de la machine (`--archive-serveur`). Tout est rangé avec

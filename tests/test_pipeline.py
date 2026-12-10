@@ -740,9 +740,26 @@ def test_installer_text_langues():
     from profil_vers_seiscomp import installer_text
     args = ("p1", "u@ist-oar", "/home/u/nll", "/local/export/p1", 57, 1200, "/local/runs")
     fr, en = installer_text(*args), installer_text(*args, langue="en")
-    assert "Installation du profil p1" in fr and "Installing profile p1" in en
+    assert "Installer le profil p1 sur ist-oar" in fr and "Installing profile p1 on ist-oar" in en
     assert len(commands(fr)) >= 20 and commands(fr) == commands(en)
     assert "Copier" not in en and "Rien n'est écrit" not in en
+
+
+def test_installer_text_lisible():
+    from profil_vers_seiscomp import installer_text
+    args = ("p1", "u@ist-oar", "/home/u/nll", "/local/export/p1", 57, 1200, "/local/runs")
+    fr = installer_text(*args, runs=["p1_20240901_20240930"])
+    # Chaque étape dit où la lancer ; les alternatives sont annoncées et départagées
+    steps = [l for l in fr.splitlines() if l[:2] in ("1.", "2.", "3.", "4.", "5.", "6.", "7.")]
+    assert len(steps) == 7 and all("[ton ordinateur]" in l or "[serveur ist-oar]" in l for l in steps)
+    assert fr.count("Cas A") == 2 and fr.count("Cas B") == 2
+    assert fr.index("ls ~/.seiscomp/scolv-NLL.cfg") < fr.index("cp ~/.seiscomp/scolv-PROD.cfg")
+    # screloc.cfg existant jamais écrasé ; vrai chemin des localisations locales
+    assert "cp -n /home/u/nll/p1/screloc.cfg" in fr
+    assert "/local/runs/p1_20240901_20240930/localisations.csv" in fr and "<run>" not in fr
+    # Sans événements (export --toutes-stations sans run) : pas d'étapes screloc
+    sans = installer_text("p1", "u@h", "/n", "/e", 57, 0, "/r")
+    assert "screloc --ep" not in sans and "\n6." not in sans and "Pas de run local" in sans
 
 
 def test_lancer_text_langues():
@@ -759,6 +776,17 @@ def test_lancer_text_langues():
         assert commands(fr) == commands(en) and len(commands(fr)) >= 10
         assert "Relocalisation scrtdd" in fr and "scrtdd relocation ubaye_dec24" in en
         assert "changed by --set: solver.dampingFactor" in en
+    lisible = lancer_text(*args[:-1], True, expected={"solver.dampingFactor": "0.05"},
+                          installer="/local/export_seiscomp/05_ubaye_1D_topo/INSTALLER.txt")
+    # Contrôle des formes d'onde juste après la relocalisation, avant le téléchargement
+    assert lisible.index("Catalog waveform data") < lisible.index("telecharger_formes_onde")
+    assert "Plus de\n   200 absentes (10 %)" in lisible
+    assert "     solver.dampingFactor = 0.05" in lisible
+    assert "/local/export_seiscomp/05_ubaye_1D_topo/INSTALLER.txt" in lisible
+    # Chaque étape lancée sur le serveur après la relocalisation commence par un cd
+    for n in ("5.", "6.", "7."):
+        block = lisible[lisible.index(f"\n{n} "):]
+        assert block.split("\n\n")[1].startswith("cd /home/u/scrtdd/r1/ubaye_dec24")
     header = profile_header("e", "r1", date(2024, 12, 1), date(2025, 2, 28), "essaim", "en")
     assert header[0].startswith("scrtdd profile of relocation e")
 

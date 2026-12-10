@@ -510,7 +510,7 @@ volume is reported. The folder
 | `scrtdd_<profile>.cfg` | The table only (`ttt.NLLGrid.<profile>.tablePath`), to add to an scrtdd configuration that already has `tttnll` |
 | `screloc.cfg` | screloc configuration: plugin and profile, `reloc.locator = NonLinLoc`, `reloc.allowManualOrigins = true` (the starting origins are the manual LOCSAT ones) |
 | `screloc/entree/` | Daily XML files for the runs' periods, copied from the `fetch_picks.py` cache |
-| `INSTALLER.txt` | Commands to copy, in order |
+| `INSTALLER.txt` | Commands to copy. A summary says which steps to follow depending on the use (scolv: 1 to 4; scrtdd: 1 and 5; screloc comparison: 1, 6 and 7), each step says where to run it (`[your computer]` or `[server …]`), and when one of two blocks must be chosen (first installation or adding a profile), the command before them tells which one to run |
 
 The configuration goes into `~/.seiscomp/scolv-NLL.cfg`, a copy of
 `scolv-PROD.cfg`: the usual scolv configuration stays untouched, and you
@@ -622,7 +622,7 @@ replaces an existing relocation, including outputs already brought back):
 | `eventlist_<run>.csv` | `origin,event` in `id` order: this is how LocQuality links scrtdd `id`s to Event IDs |
 | `scrtdd_<reloc>.cfg` | the relocation's scrtdd profile (`profile.<reloc>.*`), to add to `~/.seiscomp/scrtdd.cfg` |
 | `reloc.yaml` | run, period, template, changes (`--set`), effective values, counts (events dropped by the selection), machine and folders |
-| `LANCER.txt` | **the commands to copy, in order**: copy, profile, waveforms, scrtdd, checks, bringing results back |
+| `LANCER.txt` | **the commands to copy, in order**: prerequisite, copy, profile, database connection, scrtdd, waveform check (with the threshold above which to do the next step), download of missing waveforms if needed, checks (expected setting values in the log), bringing results back. Each step says where to run it and starts, on the server, with a `cd` |
 | `formes_onde_NN.post` | waveforms needed for cross-correlation, in FDSN services POST format: one window per event and per picked station, from 20 s before the first pick to 40 s after the last (`--marge-avant`, `--marge-apres`) |
 | `telecharger_formes_onde.py` | copy of the repository's script, to run on the server if its archive lacks some stations |
 
@@ -665,7 +665,7 @@ when the fdsnws export does not provide one.
   "Connection refused" in a loop). If many windows are missing (log line
   "Catalog waveform data: … not available N"), `telecharger_formes_onde.py`
   gathers them into a dedicated SDS archive, which scrtdd then reads with
-  `-I sdsarchive://<archive>` (step 5 of `LANCER.txt`). The script assigns
+  `-I sdsarchive://<archive>` (step 6 of `LANCER.txt`). The script assigns
   each window to its public data centre via EIDA routing (CH → ETH, FR and
   6F → RESIF…); windows from networks no public centre serves (e.g. 5C) are
   extracted from the machine's archive (`--archive-serveur`). Everything is

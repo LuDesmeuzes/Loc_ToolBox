@@ -269,12 +269,19 @@ def control_file(profile_lines, obs_path, grid_root, loc_root, seed=159753):
     ]) + "\n"
 
 
+# L'octree de NLLoc est récursif : sur une grande zone avec beaucoup d'échantillons,
+# il dépasse la pile de 8 Mo de macOS (SIGSEGV). On lance donc NLLoc via sh avec la
+# pile au maximum permis (Python ne peut pas la relever lui-même sur macOS).
+_STACK_WRAPPER = 'ulimit -s hard 2>/dev/null || ulimit -s 65532 2>/dev/null; exec "$0" "$@"'
+
+
 def run_nlloc(nlloc, in_files, run_dir):
     """Lance NLLoc sur chaque fichier de contrôle en parallèle et attend la fin."""
     procs = []
     for f in in_files:
         out = open(run_dir / f"{f.stem}.log", "w")
-        procs.append((f, subprocess.Popen([str(nlloc), str(f)], stdout=out,
+        procs.append((f, subprocess.Popen(["/bin/sh", "-c", _STACK_WRAPPER, str(nlloc), str(f)],
+                                          stdout=out,
                                           stderr=subprocess.STDOUT, cwd=run_dir), out))
     failed = []
     for f, p, out in procs:

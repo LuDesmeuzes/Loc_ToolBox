@@ -336,184 +336,158 @@ def profile_cfg(name, params, table_model, region, header):
     return "\n".join(lines) + "\n"
 
 
+CHECKED_PARAMS = ("dampingFactor", "absoluteLocationConstraint", "minCCCoef", "maxInterEventDistance")
+
+
 def lancer_text(reloc, run, debut, fin, modele, changes, counts, login, remote, out_dir,
                 archive, profil, n_profile_lines, cross_correlation,
-                recordstream=DEFAULT_RECORDSTREAM, langue="fr"):
+                recordstream=DEFAULT_RECORDSTREAM, langue="fr", expected=None, installer=None):
     """
-    LANCER.txt : commandes à copier, sans commentaires (zsh), dans l'ordre.
-    langue (fr, en) ne change que les explications : les commandes sont les mêmes.
+    LANCER.txt : commandes à copier, sans commentaires (zsh), dans l'ordre. Chaque
+    étape dit sur quelle machine la lancer et commence, sur le serveur, par un cd :
+    elle marche aussi dans une nouvelle session. Le contrôle des formes d'onde
+    (étape 5) vient juste après la relocalisation et dit, avec un seuil, s'il
+    faut l'étape 6. expected : {paramètre: valeur} à retrouver dans le log ;
+    installer : chemin de l'INSTALLER.txt du profil NLL. langue (fr, en) ne
+    change que les explications : les commandes sont les mêmes.
     """
+    en = langue == "en"
+
+    def t(fr, english):
+        return english if en else fr
+
+    host = login.split("@")[-1]
+    pc = t("[ton ordinateur]", "[your computer]")
+    sv = t(f"[serveur {host}]", f"[server {host}]")
     cmd = (f"seiscomp exec scrtdd --reloc-catalog station.csv,event.csv,phase.csv "
            f"--profile {reloc} --dump-diagnostics --verbosity=3 --console=1 -d \"$BASE\"")
-    if langue == "en":
-        mods = f", changed by --set: {'; '.join(changes)}" if changes else ""
-        if cross_correlation:
-            run_step = f"""4. Relocation (seiscomp exec loads the SeisComP environment, without
-   which the tttnll plugin cannot be found). The waveforms ({counts['fenetres']} windows)
-   are read from {recordstream} and kept in the scrtdd cache
-   (performance.cacheDirectory): a rerun is much faster.
+    n_ev, n_win = counts["evenements"], counts.get("fenetres", 0)
+    mods = (t(", modifié par --set : ", ", changed by --set: ") + "; ".join(changes)) if changes else ""
+    title = t(f"Relocalisation scrtdd {reloc} : run {run}, du {debut} au {fin}",
+              f"scrtdd relocation {reloc}: run {run}, from {debut} to {fin}")
+    out = [title, "=" * len(title), t(
+        f"Préparé par scrtdd_inputs.py le {date.today().isoformat()} : {n_ev} événements, "
+        f"{counts['phases']} phases,\n{counts['stations']} stations. Modèle {modele}{mods}.\n"
+        "Réglages effectifs : reloc.yaml. Pour en changer, relancer scrtdd_inputs.py\n"
+        "avec --set … --force plutôt que de modifier les fichiers sur le serveur :\n"
+        "reloc.yaml doit dire ce qui a tourné.",
+        f"Prepared by scrtdd_inputs.py on {date.today().isoformat()}: {n_ev} events, "
+        f"{counts['phases']} phases,\n{counts['stations']} stations. Template {modele}{mods}.\n"
+        "Effective settings: reloc.yaml. To change them, rerun scrtdd_inputs.py\n"
+        "with --set … --force rather than editing the files on the server:\n"
+        "reloc.yaml must record what was run."), "", t(
+        f"Où lancer les commandes : {pc} = la machine où tourne Loc_ToolBox ;\n"
+        f"{sv} = la machine SeisComP, après « ssh {login} ».",
+        f"Where to run the commands: {pc} = the machine running Loc_ToolBox;\n"
+        f"{sv} = the SeisComP machine, after \"ssh {login}\"."), ""]
 
-cd {remote}
-{cmd} -I "{recordstream}" 2>&1 | tee scrtdd.log
-"""
-            waveforms = f"""5. Missing waveforms: if the summary line of step 6 shows many
-   "not available" (a handful does not matter), gather the waveforms in a dedicated archive,
-   shared by the run's relocations (public data centres through EIDA
-   routing; see telecharger_formes_onde.py, --archive-serveur for networks
-   that no public centre serves), then rerun with it:
+    where = installer or t(f"export_seiscomp/{profil}/INSTALLER.txt", f"export_seiscomp/{profil}/INSTALLER.txt")
+    out += [t(f"0. {sv} Prérequis, une fois par profil NLL. La première ligne doit citer\n"
+              f"   {profil}, la seconde un dossier de ton compte. Sinon, suivre d'abord\n"
+              f"   l'étape 5 de l'INSTALLER.txt du profil, sur ton ordinateur :\n   {where}",
+              f"0. {sv} Prerequisite, once per NLL profile. The first line must mention\n"
+              f"   {profil}, the second a folder in your account. Otherwise, first follow\n"
+              f"   step 5 of the profile's INSTALLER.txt, on your computer:\n   {where}"), "",
+            'grep "^ttt.NLLGrid.tables" ~/.seiscomp/scrtdd.cfg',
+            'grep "^performance.cacheDirectory" ~/.seiscomp/scrtdd.cfg', ""]
 
-cd {remote}
-python3 telecharger_formes_onde.py --archive {archive}
-{cmd} -I sdsarchive://{archive} 2>&1 | tee scrtdd.log
-"""
-        else:
-            run_step = f"""4. Relocation (seiscomp exec loads the SeisComP environment, without
-   which the tttnll plugin cannot be found):
+    out += [t(f"1. {pc} Copier la relocalisation sur le serveur :",
+              f"1. {pc} Copy the relocation to the server:"), "",
+            f'ssh {login} "mkdir -p {remote}"',
+            f"rsync -avz {out_dir}/ {login}:{remote}/", ""]
 
-cd {remote}
-{cmd} 2>&1 | tee scrtdd.log
-"""
-            waveforms = """5. No cross-correlation (crossCorrelation.enable = false): no
-   waveforms needed.
-"""
-        title = f"scrtdd relocation {reloc}: run {run}, from {debut} to {fin}"
-        return f"""{title}
-{'=' * len(title)}
-Prepared by scrtdd_inputs.py on {date.today().isoformat()}: {counts['evenements']} events, {counts['phases']} phases,
-{counts['stations']} stations. Template {modele}{mods}.
-Effective settings: reloc.yaml. To change them, rerun scrtdd_inputs.py
-with --set … --force rather than editing the files on the server:
-reloc.yaml must record what was run.
+    out += [t(f"2. {sv} Ajouter le profil {reloc} à la configuration de scrtdd. Sans effet\n"
+              f"   s'il y est déjà. Le compte doit donner {n_profile_lines} ; un compte plus grand veut\n"
+              "   dire que le profil a été ajouté deux fois : retirer les lignes en double de\n"
+              "   ~/.seiscomp/scrtdd.cfg.",
+              f"2. {sv} Add profile {reloc} to the scrtdd configuration. No effect if it is\n"
+              f"   already there. The count must be {n_profile_lines}; a larger count means the\n"
+              "   profile was added twice: remove the duplicate lines from\n"
+              "   ~/.seiscomp/scrtdd.cfg."), "",
+            f'grep -q "^profile.{reloc}\\." ~/.seiscomp/scrtdd.cfg || cat {remote}/scrtdd_{reloc}.cfg >> ~/.seiscomp/scrtdd.cfg',
+            f'grep -c "^profile.{reloc}\\." ~/.seiscomp/scrtdd.cfg', ""]
 
-0. Prerequisite, once per NLL profile: profile {profil} installed with
-   profil_vers_seiscomp.py (step 5 of its INSTALLER.txt: tttnll plugin,
-   table {profil}, cache folder). On the SeisComP machine, the first line
-   must mention {profil}, the second a folder in your account:
+    out += [t(f"3. {sv} Connexion à la base (inventaire des stations : orientation des\n"
+              "   composantes pour la corrélation croisée). La seconde commande doit afficher\n"
+              "   une adresse du type mysql://…@…/seiscomp ; si elle n'affiche rien, recopier\n"
+              "   à la main la ligne database de la configuration de scolv. À refaire après\n"
+              "   une reconnexion ssh : la variable disparaît avec la session.",
+              f"3. {sv} Database connection (station inventory: component orientation for\n"
+              "   cross-correlation). The second command must print an address like\n"
+              "   mysql://…@…/seiscomp; if it prints nothing, copy the database line of the\n"
+              "   scolv configuration by hand. Redo it after reconnecting with ssh: the\n"
+              "   variable ends with the session."), "",
+            'BASE=$(grep -h "^database *=" ~/.seiscomp/scolv-PROD.cfg ~/.seiscomp/global.cfg 2>/dev/null | head -1 | cut -d= -f2- | xargs)',
+            'echo "$BASE"', ""]
 
-grep "^ttt.NLLGrid.tables" ~/.seiscomp/scrtdd.cfg
-grep "^performance.cacheDirectory" ~/.seiscomp/scrtdd.cfg
-
-1. Copy the relocation (from this machine):
-
-ssh {login} "mkdir -p {remote}"
-rsync -avz {out_dir}/ {login}:{remote}/
-
-2. On the SeisComP machine, add profile {reloc} to the scrtdd
-   configuration (only once; the count should be {n_profile_lines}):
-
-grep -q "^profile.{reloc}\\." ~/.seiscomp/scrtdd.cfg || cat {remote}/scrtdd_{reloc}.cfg >> ~/.seiscomp/scrtdd.cfg
-grep -c "^profile.{reloc}\\." ~/.seiscomp/scrtdd.cfg
-
-3. Database connection (station inventory: component orientation for
-   cross-correlation). The second command should print an address like
-   mysql://…@…/seiscomp:
-
-BASE=$(grep -h "^database *=" ~/.seiscomp/scolv-PROD.cfg ~/.seiscomp/global.cfg 2>/dev/null | head -1 | cut -d= -f2- | xargs)
-echo "$BASE"
-
-{run_step}
-{waveforms}
-6. Checks: waveform summary ("downloaded … not available …", otherwise
-   step 5); the values from reloc.yaml should appear in the log; number of
-   relocated events (out of {counts['evenements']}; those without enough
-   neighbours to form pairs are not relocated):
-
-grep "Catalog waveform data" scrtdd.log
-grep -i -E "dampingFactor|absoluteLocationConstraint|minCCCoef|maxInterEventDistance" scrtdd.log | head -20
-grep -c ",true," reloc-event.csv
-
-7. Bring the outputs back into the relocation folder (from this machine):
-
-rsync -avz --exclude mseed/ {login}:{remote}/ {out_dir}/
-
-   To analyse it with LocQuality_ToolBox, add the relocation to
-   compare.scrtdd_runs in its config.yaml:
-   {reloc}: "{out_dir}"
-"""
-    mods = f", modifié par --set : {'; '.join(changes)}" if changes else ""
     if cross_correlation:
-        run_step = f"""4. Relocalisation (seiscomp exec charge l'environnement de SeisComP, sans
-   quoi le plugin tttnll est introuvable). Les formes d'onde ({counts['fenetres']} fenêtres)
-   sont lues sur {recordstream} et gardées dans le cache de scrtdd
-   (performance.cacheDirectory) : une relance est bien plus rapide.
-
-cd {remote}
-{cmd} -I "{recordstream}" 2>&1 | tee scrtdd.log
-"""
-        waveforms = f"""5. Formes d'onde manquantes : si la ligne de bilan de l'étape 6 donne
-   beaucoup de « not available » (une poignée est sans conséquence), rassembler les formes d'onde dans une archive dédiée,
-   commune aux relocalisations du run (centres de données publics par le
-   routage EIDA ; voir telecharger_formes_onde.py, --archive-serveur pour
-   les réseaux qu'aucun centre public ne sert), puis relancer avec elle :
-
-cd {remote}
-python3 telecharger_formes_onde.py --archive {archive}
-{cmd} -I sdsarchive://{archive} 2>&1 | tee scrtdd.log
-"""
+        out += [t(f"4. {sv} Relocalisation (seiscomp exec charge l'environnement de SeisComP,\n"
+                  f"   sans quoi le plugin tttnll est introuvable). Les formes d'onde ({n_win}\n"
+                  f"   fenêtres) sont lues sur {recordstream} et gardées dans le cache de\n"
+                  "   scrtdd : une relance est bien plus rapide.",
+                  f"4. {sv} Relocation (seiscomp exec loads the SeisComP environment, without\n"
+                  f"   which the tttnll plugin cannot be found). The waveforms ({n_win}\n"
+                  f"   windows) are read from {recordstream} and kept in the scrtdd cache:\n"
+                  "   a rerun is much faster."), "",
+                f"cd {remote}",
+                f'{cmd} -I "{recordstream}" 2>&1 | tee scrtdd.log', ""]
+        threshold = max(1, round(0.1 * n_win))
+        out += [t(f"5. {sv} Contrôle des formes d'onde. La ligne affichée donne les fenêtres\n"
+                  f"   récupérées (downloaded) et absentes (not available), sur {n_win}. Plus de\n"
+                  f"   {threshold} absentes (10 %) : faire l'étape 6. Sinon, passer à l'étape 7.",
+                  f"5. {sv} Waveform check. The line printed gives the windows retrieved\n"
+                  f"   (downloaded) and missing (not available), out of {n_win}. More than\n"
+                  f"   {threshold} missing (10 %): do step 6. Otherwise, go to step 7."), "",
+                f"cd {remote}",
+                'grep "Catalog waveform data" scrtdd.log', ""]
+        out += [t(f"6. {sv} Seulement si l'étape 5 l'a demandé : rassembler les formes d'onde\n"
+                  "   dans une archive dédiée, commune aux relocalisations du run (centres de\n"
+                  "   données publics par le routage EIDA ; --archive-serveur pour les réseaux\n"
+                  "   qu'aucun centre public ne sert), relancer scrtdd sur cette archive, puis\n"
+                  "   refaire le contrôle de l'étape 5.",
+                  f"6. {sv} Only if step 5 asked for it: gather the waveforms in a dedicated\n"
+                  "   archive, shared by the run's relocations (public data centres through\n"
+                  "   EIDA routing; --archive-serveur for networks that no public centre\n"
+                  "   serves), rerun scrtdd on that archive, then redo the check of step 5."), "",
+                f"cd {remote}",
+                f"python3 telecharger_formes_onde.py --archive {archive}",
+                f"{cmd} -I sdsarchive://{archive} 2>&1 | tee scrtdd.log", ""]
     else:
-        run_step = f"""4. Relocalisation (seiscomp exec charge l'environnement de SeisComP, sans
-   quoi le plugin tttnll est introuvable) :
+        out += [t(f"4. {sv} Relocalisation (seiscomp exec charge l'environnement de SeisComP,\n"
+                  "   sans quoi le plugin tttnll est introuvable) :",
+                  f"4. {sv} Relocation (seiscomp exec loads the SeisComP environment, without\n"
+                  "   which the tttnll plugin cannot be found):"), "",
+                f"cd {remote}",
+                f"{cmd} 2>&1 | tee scrtdd.log", "",
+                t("5-6. Sans corrélation croisée (crossCorrelation.enable = false) : pas de\n"
+                  "   formes d'onde à contrôler. Passer à l'étape 7.",
+                  "5-6. No cross-correlation (crossCorrelation.enable = false): no waveforms\n"
+                  "   to check. Go to step 7."), ""]
 
-cd {remote}
-{cmd} 2>&1 | tee scrtdd.log
-"""
-        waveforms = """5. Pas de corrélation croisée (crossCorrelation.enable = false) : pas de
-   formes d'onde.
-"""
-    title = f"Relocalisation scrtdd {reloc} : run {run}, du {debut} au {fin}"
-    return f"""{title}
-{'=' * len(title)}
-Préparé par scrtdd_inputs.py le {date.today().isoformat()} : {counts['evenements']} événements, {counts['phases']} phases,
-{counts['stations']} stations. Modèle {modele}{mods}.
-Réglages effectifs : reloc.yaml. Pour en changer, relancer scrtdd_inputs.py
-avec --set … --force plutôt que de modifier les fichiers sur le serveur :
-reloc.yaml doit dire ce qui a tourné.
+    out += [t(f"7. {sv} Contrôles. Le premier grep montre les réglages lus par scrtdd ;\n"
+              "   ils doivent correspondre à ceux de reloc.yaml :",
+              f"7. {sv} Checks. The first grep shows the settings scrtdd read; they must\n"
+              "   match those of reloc.yaml:")]
+    for key, value in (expected or {}).items():
+        out.append(f"     {key} = {value}")
+    out += ["", f"cd {remote}",
+            'grep -i -E "dampingFactor|absoluteLocationConstraint|minCCCoef|maxInterEventDistance" scrtdd.log | head -20',
+            'grep -c ",true," reloc-event.csv', "",
+            t(f"   La dernière commande donne le nombre d'événements relocalisés (lignes de\n"
+              f"   reloc-event.csv marquées true), sur {n_ev}. Ceux qui n'ont pas assez de\n"
+              "   voisins pour former des couples ne sont pas relocalisés.",
+              f"   The last command gives the number of relocated events (lines of\n"
+              f"   reloc-event.csv marked true), out of {n_ev}. Events without enough\n"
+              "   neighbours to form pairs are not relocated."), ""]
 
-0. Prérequis, une fois par profil NLL : le profil {profil} installé avec
-   profil_vers_seiscomp.py (étape 5 de son INSTALLER.txt : plugin tttnll et
-   table {profil}, dossier de cache). Sur la machine SeisComP, la première
-   ligne doit citer {profil}, la seconde un dossier du compte :
-
-grep "^ttt.NLLGrid.tables" ~/.seiscomp/scrtdd.cfg
-grep "^performance.cacheDirectory" ~/.seiscomp/scrtdd.cfg
-
-1. Copier la relocalisation (depuis cette machine) :
-
-ssh {login} "mkdir -p {remote}"
-rsync -avz {out_dir}/ {login}:{remote}/
-
-2. Sur la machine SeisComP, ajouter le profil {reloc} à la configuration de
-   scrtdd (une seule fois ; le compte doit donner {n_profile_lines}) :
-
-grep -q "^profile.{reloc}\\." ~/.seiscomp/scrtdd.cfg || cat {remote}/scrtdd_{reloc}.cfg >> ~/.seiscomp/scrtdd.cfg
-grep -c "^profile.{reloc}\\." ~/.seiscomp/scrtdd.cfg
-
-3. Connexion à la base (inventaire des stations : orientation des
-   composantes pour la corrélation croisée). La deuxième commande doit
-   afficher une adresse du type mysql://…@…/seiscomp :
-
-BASE=$(grep -h "^database *=" ~/.seiscomp/scolv-PROD.cfg ~/.seiscomp/global.cfg 2>/dev/null | head -1 | cut -d= -f2- | xargs)
-echo "$BASE"
-
-{run_step}
-{waveforms}
-6. Vérifications : bilan des formes d'onde (« downloaded … not available … »,
-   sinon étape 5) ; les valeurs de reloc.yaml doivent apparaître dans le
-   log ; nombre d'événements relocalisés (sur {counts['evenements']} ; ceux sans assez de
-   voisins pour former des couples ne le sont pas) :
-
-grep "Catalog waveform data" scrtdd.log
-grep -i -E "dampingFactor|absoluteLocationConstraint|minCCCoef|maxInterEventDistance" scrtdd.log | head -20
-grep -c ",true," reloc-event.csv
-
-7. Rapatrier les sorties dans le dossier de la relocalisation (depuis cette machine) :
-
-rsync -avz --exclude mseed/ {login}:{remote}/ {out_dir}/
-
-   Pour l'analyser avec LocQuality_ToolBox, ajouter la relocalisation à
-   compare.scrtdd_runs de son config.yaml :
-   {reloc}: "{out_dir}"
-"""
+    out += [t(f"8. {pc} Rapatrier les sorties dans le dossier de la relocalisation :",
+              f"8. {pc} Bring the outputs back into the relocation folder:"), "",
+            f"rsync -avz --exclude mseed/ {login}:{remote}/ {out_dir}/", "",
+            t("   Pour l'analyser avec LocQuality_ToolBox, ajouter la relocalisation à\n"
+              f"   compare.scrtdd_runs de son config.yaml :\n   {reloc}: \"{out_dir}\"",
+              "   To analyse it with LocQuality_ToolBox, add the relocation to\n"
+              f"   compare.scrtdd_runs in its config.yaml:\n   {reloc}: \"{out_dir}\"")]
+    return "\n".join(out) + "\n"
 
 
 def parse_args():
@@ -697,7 +671,10 @@ def main():
     (out_dir / "LANCER.txt").write_text(
         lancer_text(args.reloc, args.run, debut, fin, model_path.stem, changes, counts, login,
                     remote, out_dir, archive, profil, n_lines,
-                    bool(params.get("crossCorrelation.enable")), recordstream, langue))
+                    bool(params.get("crossCorrelation.enable")), recordstream, langue,
+                    expected={k: cfg_value(v) for k, v in params.items()
+                              if k.split(".")[-1] in CHECKED_PARAMS},
+                    installer=str(Path(config["racine"]) / "export_seiscomp" / profil / "INSTALLER.txt")))
     log(f"→ {out_dir} (commandes : LANCER.txt)", 1)
 
 
