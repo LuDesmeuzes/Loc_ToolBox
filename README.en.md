@@ -300,12 +300,52 @@ python creer_profil.py --region montblanc --nom 1_montblanc_3D_topo --modele-3d 
     --fdsnws http://ist-scprod-sig.u-ga.fr:8080/fdsnws
 ```
 
-The script cuts a **tile** of the model around the area, converts it to NLL
-format with `segment_from_zones.py` and `nll_pipeline.py` (settings in the
-`segment` and `pipeline` sections of `config.yaml`), generates the
-topography over the tile and writes the profile (travel time grids in
-`GRID3D`). The projection centre is that of the tile. Three things differ
-from 1D:
+#### What happens, concretely
+
+NLL does not read `wet_new.asc` directly: that file is a list of points in
+longitude, latitude and depth (1.9 million points, every 0.04° and 1 km),
+whereas NLL wants a regular grid in kilometres, in a projection centred on
+the area (`TRANS`). The script therefore converts only a rectangle of the
+model around the area: the **tile** (the same cutting as
+[3D model: cutting a tile](#3d-model-cutting-a-tile), done here
+automatically, one tile per profile). Three rectangles are nested:
+
+```
+┌──────────────────────────────────────────┐  tile: area + --marge-tuile (80 km by default)
+│  ▲           ▲                 ▲         │    part of the model converted for NLL;
+│      ┌ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ┐      ▲   │    only stations inside it get travel times
+│  ▲   │ ┌───────────────────┐ │          │
+│      │ │ area (--lat/lon)  │ │   ▲      │  search grid: area + --marge (10 km)
+│      │ └───────────────────┘ │          │    where NLL looks for the hypocentre (LOCGRID)
+│  ▲   └ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ┘      ▲   │
+└──────────────────────────────────────────┘  ▲ = station
+```
+
+1. **`creer_profil.py --modele-3d`** (once, a few minutes) reads the model,
+   computes the tile and checks that it fits in the model and contains the
+   search grid. `segment_from_zones.py` extracts the tile's points,
+   projects them in km and adds points up to 5 km above sea level for the
+   relief; `nll_pipeline.py` interpolates them at `--pas` spacing, keeps the
+   largest rectangle without holes, fixes impossible Vp/Vs and writes the
+   NLL model (settings in the `segment` and `pipeline` sections of
+   `config.yaml`). Intermediate CSV files are deleted. In
+   `profils/<name>/`: `model/layer.[PS].mod.*` (the tile's model),
+   `NLL.<name>.conf` (location: `TRANS`, `LOCGRID`, `LOCSEARCH`…),
+   `nll_<name>.in` (travel times, `GTMODE GRID3D`), `topo.asc`,
+   `tuile_README.txt`, and `time/`, empty.
+2. **`nll_run.py --grilles`** (at the first run, then for each new
+   station): Grid2Time computes, for each picked station **inside the
+   tile**, the travel time to every node of the tile, in P and S, with the
+   3D velocities. One full 3D grid per station and per phase in `time/`; a
+   station outside the tile has none, and its phases are ignored.
+3. **NLLoc**, for each earthquake: the octree search scans the search grid;
+   at each point, NLL reads the predicted times in the stations' grids and
+   compares them with the picks.
+
+In 1D, the velocity depends only on depth: one small 2D grid per station
+(distance × depth, up to `--distance-max`) is enough, valid everywhere,
+with no tile and no geographic limit. In 3D, each station needs a 3D grid
+that is only valid inside the tile. Three consequences:
 
 - **The tile must cover the stations**, not just the earthquakes: a station
   outside the model has no travel time grid, and its phases are lost. By
@@ -317,8 +357,21 @@ from 1D:
   prints the estimate: on a 200 km tile, ≈ 20 MB per station and per phase
   at 1 km spacing, ≈ 157 MB at 0.5 km (Mont-Blanc: `time/` = 5 GB at 1 km,
   40 GB at 0.5 km). Start with 1 km spacing.
-- **The model only covers one region**: the script stops if the tile goes
-  outside it, or if the search grid exceeds the resulting model.
+- **The model only covers one region** (`wet_new.asc`: 42.5–47.5° N ×
+  4.5–10.5° E). The search grid (the area + `--marge` km, rounded to 5 km)
+  must fit entirely inside it: otherwise the script stops right after
+  reading the model, saying on which side it goes out and how far the area
+  may extend (e.g. full Jura up to 47.55° N: northern edge of the area at
+  47.39° N at most; areas starting at 4.5° E: impossible with
+  `--marge 10`). In that case, use a 1D model.
+- **The tile adjusts itself**: a `--marge-tuile` too small to contain the
+  search grid is raised to the minimum needed (13 to 15 km for an area of
+  a few tens of km), and a tile that would go outside the model is clipped
+  at its edge, with a warning: stations beyond it have no travel time grid.
+  A tile set with `--tuile-lat` / `--tuile-lon` is not changed, but it is
+  refused if it does not contain the search grid or goes outside the
+  model. After the build, the script still checks that the resulting model
+  covers the search grid: missing data near the tile edge can shrink it.
 
 Check: rebuilt with this script (`--tuile-lat 44.94 46.73 --tuile-lon
 5.59 8.14 --pas 0.5 --marge 37 --cellule 3.34`), the hand-made

@@ -237,37 +237,135 @@ def read_model_header(hdr_path):
     return tuple(int(x) for x in v[:3]) + tuple(float(x) for x in v[3:9])
 
 
+def grid_footprint(geo):
+    """Emprise (lat_min, lat_max, lon_min, lon_max) de la grille de recherche : coins et milieux des bords."""
+    proj = AzimuthalEquidistant(geo["lon0"], geo["lat0"])
+    hx, hy = geo["half_x"], geo["half_y"]
+    xs = [-hx, 0, hx, -hx, hx, -hx, 0, hx]
+    ys = [-hy, -hy, -hy, 0, 0, hy, hy, hy]
+    lons, lats = proj.inverse(xs, ys)
+    return (float(min(lats)), float(max(lats)), float(min(lons)), float(max(lons)))
+
+
+def box_covers(box, inner):
+    """Vrai si le rectangle box (lat_min, lat_max, lon_min, lon_max) contient inner."""
+    return box[0] <= inner[0] and box[1] >= inner[1] and box[2] <= inner[2] and box[3] >= inner[3]
+
+
+def grid_outside_model(footprint, extent, zone, marge_km):
+    """
+    Message si la grille de recherche (footprint) sort du modèle 3D (extent,
+    même ordre que zone : lat_min, lat_max, lon_min, lon_max), sinon None. Dit,
+    pour chaque côté, où la grille arrive, où le modèle s'arrête, et jusqu'où
+    environ la zone peut aller.
+    """
+    lat_min, lat_max, lon_min, lon_max = zone
+    sides = []
+    if footprint[2] < extent[2]:
+        sides.append(f"à l'ouest, la grille va jusqu'à {footprint[2]:.2f}° E et le modèle commence à "
+                     f"{extent[2]:.2f}° E : bord ouest de la zone à "
+                     f"{lon_min + extent[2] - footprint[2] + 0.01:.2f}° E au moins")
+    if footprint[3] > extent[3]:
+        sides.append(f"à l'est, la grille va jusqu'à {footprint[3]:.2f}° E et le modèle s'arrête à "
+                     f"{extent[3]:.2f}° E : bord est de la zone à "
+                     f"{lon_max - (footprint[3] - extent[3]) - 0.01:.2f}° E au plus")
+    if footprint[0] < extent[0]:
+        sides.append(f"au sud, la grille va jusqu'à {footprint[0]:.2f}° N et le modèle commence à "
+                     f"{extent[0]:.2f}° N : bord sud de la zone à "
+                     f"{lat_min + extent[0] - footprint[0] + 0.01:.2f}° N au moins")
+    if footprint[1] > extent[1]:
+        sides.append(f"au nord, la grille va jusqu'à {footprint[1]:.2f}° N et le modèle s'arrête à "
+                     f"{extent[1]:.2f}° N : bord nord de la zone à "
+                     f"{lat_max - (footprint[1] - extent[1]) - 0.01:.2f}° N au plus")
+    if not sides:
+        return None
+    return ("la grille de recherche (la zone + --marge " f"{marge_km:g} km, arrondie à 5 km) sort du "
+            "modèle 3D " + " ; ".join(sides) + ". Rapprocher la zone de l'intérieur du modèle "
+            "(valeurs approchées), ou réduire --marge ; sinon, prendre un modèle 1D (--modele, "
+            "par exemple un 1D tiré du 3D avec modele_1d_depuis_3d.py)")
+
+
+def min_tile_margin(zone, lat0, lon0, footprint, pad_km=2.0, limit_km=2000.0):
+    """Plus petite marge de tuile (km entiers, + pad_km de réserve) dont la tuile contient la grille de recherche."""
+    m = 0.0
+    while m <= limit_km:
+        if box_covers(tile_box(zone, lat0, lon0, m), footprint):
+            return m + pad_km
+        m += 1.0
+    raise SystemExit("Aucune tuile ne contient la grille de recherche (zone invalide ?)")
+
+
+def clip_tile(box, extent):
+    """Tuile rognée aux limites du modèle 3D."""
+    return (max(box[0], extent[0]), min(box[1], extent[1]), max(box[2], extent[2]), min(box[3], extent[3]))
+
+
+def tile_margins_km(zone, box, lat0):
+    """Marge réelle (km) entre la zone et le bord de la tuile, par côté : {'sud': …, 'nord': …, 'ouest': …, 'est': …}."""
+    km_lon = KM_PER_DEG * math.cos(math.radians(lat0))
+    return {"sud": (zone[0] - box[0]) * KM_PER_DEG, "nord": (box[1] - zone[1]) * KM_PER_DEG,
+            "ouest": (zone[2] - box[2]) * km_lon, "est": (box[3] - zone[3]) * km_lon}
+
+
 def check_model_covers(hdr, geo, prof_max):
-    """Message d'erreur si la grille de recherche dépasse le modèle 3D, sinon None."""
+    """
+    Message si la grille de recherche dépasse le modèle 3D construit, sinon None.
+    Après le contrôle de la tuile, cela ne peut plus venir que du modèle
+    lui-même : données manquantes au bord de la tuile (la grille du modèle est
+    le plus grand rectangle sans trou), ou profondeur.
+    """
     nx, ny, nz, x0, y0, z0, dx, dy, dz = hdr
     x1, y1, z1 = x0 + (nx - 1) * dx, y0 + (ny - 1) * dy, z0 + (nz - 1) * dz
     hx, hy = geo["half_x"], geo["half_y"]
-    if -hx < x0 or hx > x1 or -hy < y0 or hy > y1 or Z_TOP_KM < z0 or prof_max > z1:
-        return (f"la grille de recherche (x ±{hx:g}, y ±{hy:g}, z {Z_TOP_KM:g} à {prof_max:g} km) "
-                f"dépasse le modèle (x {x0:g} à {x1:g}, y {y0:g} à {y1:g}, z {z0:g} à {z1:g} km) : "
-                "augmenter --marge-tuile, ou réduire --marge / --prof-max")
-    return None
+    short = []
+    if -hx < x0:
+        short.append(f"ouest de {x0 + hx:g} km")
+    if hx > x1:
+        short.append(f"est de {hx - x1:g} km")
+    if -hy < y0:
+        short.append(f"sud de {y0 + hy:g} km")
+    if hy > y1:
+        short.append(f"nord de {hy - y1:g} km")
+    if Z_TOP_KM < z0:
+        short.append(f"haut de {z0 - Z_TOP_KM:g} km")
+    if prof_max > z1:
+        short.append(f"bas de {prof_max - z1:g} km (modèle jusqu'à {z1:g} km, --prof-max {prof_max:g})")
+    if not short:
+        return None
+    return (f"la grille de recherche (x ±{hx:g}, y ±{hy:g}, z {Z_TOP_KM:g} à {prof_max:g} km) "
+            f"dépasse le modèle construit (x {x0:g} à {x1:g}, y {y0:g} à {y1:g}, z {z0:g} à {z1:g} km) : "
+            f"il manque {', '.join(short)}. Cause probable : des données manquantes dans le modèle 3D "
+            "près du bord de la tuile (le modèle retenu est le plus grand rectangle sans trou). "
+            "Agrandir la tuile (--marge-tuile), réduire --marge ou --prof-max, ou prendre un modèle 1D")
 
 
-def build_model_3d(profile_dir, base, model_file, box, lat0, lon0, pas, depth_max, topo):
+def load_model_3d(base, model_file):
+    """Modèle 3D global (segment_from_zones.load_global_model, réglages de la section segment)."""
+    from segment_from_zones import load_global_model
+    seg = base.get("segment") or {}
+    return load_global_model(model_file, seg.get("model_sep", r"\s+"), seg.get("model_header", True),
+                             seg.get("depth_in_meters", True))
+
+
+def build_model_3d(profile_dir, base, model_file, box, lat0, lon0, pas, depth_max, topo, df=None):
     """
     Tuile 3D → model/ (et topo.asc) du profil, avec segment_from_zones.py et
     nll_pipeline.py. box = (lat_min, lat_max, lon_min, lon_max). Renvoie
     l'en-tête de la grille du modèle.
     """
     from nll_pipeline import run_pipeline
-    from segment_from_zones import load_global_model, process_all_zones
+    from segment_from_zones import process_all_zones
 
     seg, pipe = base.get("segment") or {}, base.get("pipeline") or {}
-    df = load_global_model(model_file, seg.get("model_sep", r"\s+"), seg.get("model_header", True),
-                           seg.get("depth_in_meters", True))
+    if df is None:
+        df = load_model_3d(base, model_file)
     lat_min, lat_max, lon_min, lon_max = box
     if (lat_min < df.lat.min() or lat_max > df.lat.max()
             or lon_min < df.lon.min() or lon_max > df.lon.max()):
         raise SystemExit(f"La tuile {lat_min}–{lat_max}° N × {lon_min}–{lon_max}° E sort du modèle "
                          f"({df.lat.min():.2f}–{df.lat.max():.2f}° N × "
-                         f"{df.lon.min():.2f}–{df.lon.max():.2f}° E) : réduire --marge-tuile, "
-                         "ou utiliser un modèle 1D")
+                         f"{df.lon.min():.2f}–{df.lon.max():.2f}° E) : réduire la tuile imposée "
+                         "(--tuile-lat / --tuile-lon), ou utiliser un modèle 1D")
     work = profile_dir / "tuile"
     zone = {"numero": "0", "nom": "tuile", "lon_min": lon_min, "lon_max": lon_max,
             "lat_min": lat_min, "lat_max": lat_max, "depth_max_km": depth_max,
@@ -509,15 +607,44 @@ def main():
         if not model_file or "/path/to" in str(model_file) or not Path(model_file).exists():
             raise SystemExit(f"Modèle 3D introuvable : {model_file} (--modele-3d <fichier>, "
                              "ou paths.model_file dans config.yaml)")
+        df_3d = load_model_3d(base, model_file)
+        extent = (float(df_3d.lat.min()), float(df_3d.lat.max()),
+                  float(df_3d.lon.min()), float(df_3d.lon.max()))
         if args.tuile_lat and args.tuile_lon:
             (tlat0, tlat1), (tlon0, tlon1) = sorted(args.tuile_lat), sorted(args.tuile_lon)
             box = (tlat0, tlat1, tlon0, tlon1)
             center = (round((tlat0 + tlat1) / 2, 6), round((tlon0 + tlon1) / 2, 6))
         else:
             center = (round((lat_min + lat_max) / 2, 3), round((lon_min + lon_max) / 2, 3))
-            box = tile_box(args.zone, *center, args.marge_tuile)
         geo = geometry(args.zone, args.prof_max, args.pas, args.marge, args.cellule,
                        args.distance_max, center=center)
+        footprint = grid_footprint(geo)
+        problem = grid_outside_model(footprint, extent, args.zone, args.marge)
+        if problem:
+            raise SystemExit(f"Modèle 3D inutilisable pour cette zone : {problem}")
+        if args.tuile_lat and args.tuile_lon:
+            if not box_covers(box, footprint):
+                raise SystemExit(
+                    f"La tuile imposée ne contient pas la grille de recherche "
+                    f"({footprint[0]:.2f}–{footprint[1]:.2f}° N × {footprint[2]:.2f}–{footprint[3]:.2f}° E) : "
+                    "élargir --tuile-lat / --tuile-lon, ou les retirer pour une tuile calculée")
+        else:
+            marge_tuile = args.marge_tuile
+            needed = min_tile_margin(args.zone, *center, footprint)
+            if marge_tuile < needed:
+                log(f"--marge-tuile {marge_tuile:g} porté à {needed:g} km : la tuile doit contenir la "
+                    f"grille de recherche (zone + {args.marge:g} km) ; les stations à plus de "
+                    f"{needed:g} km de la zone n'auront pas de grille de temps", 1)
+                marge_tuile = needed
+            full = tile_box(args.zone, *center, marge_tuile)
+            box = clip_tile(full, extent)
+            if box != full:
+                margins = tile_margins_km(args.zone, box, center[0])
+                cut = [f"{side} {margins[side]:.0f} km" for side, i in
+                       (("sud", 0), ("nord", 1), ("ouest", 2), ("est", 3)) if box[i] != full[i]]
+                log(f"⚠ tuile rognée au bord du modèle 3D : marge de {', '.join(cut)} au lieu de "
+                    f"{marge_tuile:g} km ; les stations au-delà n'auront pas de grille de temps "
+                    "(ignorées par NLL)", 1)
         log(f"modèle 3D : {model_file}, tuile {box[0]}–{box[1]}° N × {box[2]}–{box[3]}° E", 1)
     else:
         layers = read_model(args.modele)
@@ -534,7 +661,7 @@ def main():
     (profile_dir / "time").mkdir()
     if args.modele_3d:
         hdr = build_model_3d(profile_dir, base, model_file, box, geo["lat0"], geo["lon0"],
-                             args.pas, geo["vg_zmax"], topo=not args.sans_topo)
+                             args.pas, geo["vg_zmax"], topo=not args.sans_topo, df=df_3d)
         problem = check_model_covers(hdr, geo, args.prof_max)
         if problem:
             raise SystemExit(f"Profil inutilisable : {problem} ({profile_dir})")

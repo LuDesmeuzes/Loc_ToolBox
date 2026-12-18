@@ -630,6 +630,43 @@ def test_creer_profil_3d_geometrie_montblanc():
     assert "LOCSEARCH OCT 30 30 11 0.001 50000 5000 0 1" in files["NLL.p3.conf"]
 
 
+def test_creer_profil_3d_tuile_et_bords_du_modele():
+    from creer_profil import (box_covers, clip_tile, geometry, grid_footprint, grid_outside_model,
+                              min_tile_margin, tile_box, tile_margins_km)
+    extent = (42.5, 47.5, 4.5, 10.5)          # emprise de wet_new.asc
+    # Ubaye : la grille tient dans le modèle ; --marge-tuile 0 serait trop petite
+    ubaye = (44.40, 44.62, 6.59, 6.91)
+    c = (44.51, 6.75)
+    g = geometry(ubaye, 30, 1, 10, 3, 400, center=c)
+    fp = grid_footprint(g)
+    assert grid_outside_model(fp, extent, ubaye, 10) is None
+    assert not box_covers(tile_box(ubaye, *c, 0), fp)
+    need = min_tile_margin(ubaye, *c, fp)
+    assert 10 < need < 25 and box_covers(tile_box(ubaye, *c, need), fp)
+
+    # Jura de la commande signalée (--marge-tuile 5) : marge relevée, tuile rognée au nord
+    jura = (46.95, 47.0, 5.45, 7.55)
+    c = (46.975, 6.5)
+    fp = grid_footprint(geometry(jura, 30, 1, 10, 3, 400, center=c))
+    assert grid_outside_model(fp, extent, jura, 10) is None
+    assert min_tile_margin(jura, *c, fp) > 5
+    full = tile_box(jura, *c, 80)
+    box = clip_tile(full, extent)
+    assert full[1] > 47.5 and box[1] == 47.5 and box_covers(box, fp)
+    m = tile_margins_km(jura, box, c[0])
+    assert 50 < m["nord"] < 60 and m["sud"] > 75
+
+    # Jura complet et Alpes du Sud collées à 4,5° E : refus, avec la limite à respecter
+    jura_complet = (46.95, 47.55, 5.45, 7.55)
+    fp = grid_footprint(geometry(jura_complet, 30, 1, 10, 3, 400, center=(47.25, 6.5)))
+    msg = grid_outside_model(fp, extent, jura_complet, 10)
+    assert "au nord" in msg and "47.50° N" in msg and "bord nord de la zone à" in msg
+    alpes_sud = (43.9, 45.1, 4.5, 7.6)
+    fp = grid_footprint(geometry(alpes_sud, 30, 1, 10, 3, 400, center=(44.5, 6.05)))
+    msg = grid_outside_model(fp, extent, alpes_sud, 10)
+    assert "à l'ouest" in msg and "4.50° E" in msg and "modele_1d_depuis_3d.py" in msg
+
+
 def test_fetch_cache_refuse_une_autre_zone(tmp_path):
     from fetch_picks import check_cache
     cfg = {"fdsnws_url": "http://serveur/fdsnws/event/1/query",

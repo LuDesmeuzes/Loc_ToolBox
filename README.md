@@ -302,11 +302,54 @@ python creer_profil.py --region montblanc --nom 1_montblanc_3D_topo --modele-3d 
     --fdsnws http://ist-scprod-sig.u-ga.fr:8080/fdsnws
 ```
 
-Le script découpe une **tuile** du modèle autour de la zone, la convertit au
-format NLL avec `segment_from_zones.py` et `nll_pipeline.py` (réglages des
-sections `segment` et `pipeline` de `config.yaml`), génère la topographie
-sur la tuile et écrit le profil (grilles de temps en `GRID3D`). Le centre de
-la projection est celui de la tuile. Trois points diffèrent du 1D :
+#### Ce qui se passe, concrètement
+
+NLL ne lit pas `wet_new.asc` directement : ce fichier est une liste de
+points en longitude, latitude et profondeur (1,9 million de points, tous les
+0,04° et 1 km), alors que NLL veut une grille régulière en kilomètres, dans
+une projection centrée sur la zone (`TRANS`). Le script ne convertit donc
+qu'un rectangle du modèle autour de la zone : la **tuile** (le même
+découpage que [Modèle 3D : découper une tuile](#modèle-3d--découper-une-tuile),
+fait ici automatiquement, une tuile par profil). Trois rectangles sont
+emboîtés :
+
+```
+┌──────────────────────────────────────────┐  tuile : zone + --marge-tuile (80 km par défaut)
+│  ▲           ▲                 ▲         │    partie du modèle convertie pour NLL ;
+│      ┌ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ┐      ▲   │    seules les stations dedans ont des temps de trajet
+│  ▲   │ ┌───────────────────┐ │          │
+│      │ │  zone (--lat/lon) │ │   ▲      │  grille de recherche : zone + --marge (10 km)
+│      │ └───────────────────┘ │          │    où NLL cherche l'hypocentre (LOCGRID)
+│  ▲   └ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ┘      ▲   │
+└──────────────────────────────────────────┘  ▲ = station
+```
+
+1. **`creer_profil.py --modele-3d`** (une fois, quelques minutes) lit le
+   modèle, calcule la tuile et vérifie qu'elle tient dans le modèle et
+   contient la grille de recherche. `segment_from_zones.py` extrait les
+   points de la tuile, les projette en km et ajoute des points jusqu'à 5 km
+   d'altitude pour le relief ; `nll_pipeline.py` les interpole au pas
+   `--pas`, garde le plus grand rectangle sans trou, corrige les Vp/Vs
+   impossibles et écrit le modèle NLL (réglages des sections `segment` et
+   `pipeline` de `config.yaml`). Les CSV intermédiaires sont supprimés.
+   Dans `profils/<nom>/` : `model/layer.[PS].mod.*` (le modèle de la tuile),
+   `NLL.<nom>.conf` (localisation : `TRANS`, `LOCGRID`, `LOCSEARCH`…),
+   `nll_<nom>.in` (temps de trajet, `GTMODE GRID3D`), `topo.asc`,
+   `tuile_README.txt`, et `time/`, vide.
+2. **`nll_run.py --grilles`** (au premier run, puis pour chaque nouvelle
+   station) : Grid2Time calcule, pour chaque station pointée **dans la
+   tuile**, le temps de trajet vers chaque nœud de la tuile, en P et en S,
+   avec les vitesses 3D. Une grille 3D complète par station et par phase
+   dans `time/` ; une station hors de la tuile n'en a pas, et ses phases
+   sont ignorées.
+3. **NLLoc**, pour chaque séisme : la recherche octree parcourt la grille
+   de recherche ; en chaque point, NLL lit dans les grilles des stations les
+   temps prévus et les compare aux pointés.
+
+En 1D, la vitesse ne dépend que de la profondeur : une petite grille 2D par
+station (distance × profondeur, jusqu'à `--distance-max`) suffit, valable
+partout, sans tuile ni limite géographique. En 3D, chaque station a besoin
+d'une grille 3D qui ne vaut que dans la tuile. Trois points en découlent :
 
 - **La tuile doit couvrir les stations**, pas seulement les séismes : une
   station hors du modèle n'a pas de grille de temps, et ses phases sont
@@ -319,8 +362,23 @@ la projection est celui de la tuile. Trois points diffèrent du 1D :
   station et par phase au pas de 1 km, ≈ 157 Mo au pas de 0,5 km
   (Mont-Blanc : `time/` = 5 Go au pas de 1 km, 40 Go au pas de 0,5 km).
   Commencer au pas de 1 km.
-- **Le modèle ne couvre qu'une région** : le script s'arrête si la tuile en
-  sort, ou si la grille de recherche dépasse le modèle obtenu.
+- **Le modèle ne couvre qu'une région** (`wet_new.asc` : 42,5–47,5° N ×
+  4,5–10,5° E). La grille de recherche (la zone + `--marge` km, arrondie à
+  5 km) doit y tenir entièrement : sinon, le script s'arrête aussitôt après
+  la lecture du modèle, en disant de quel côté elle sort et jusqu'où la zone
+  peut aller (ex. Jura complet jusqu'à 47,55° N : bord nord de la zone à
+  47,39° N au plus ; zones qui commencent à 4,5° E : impossible avec
+  `--marge 10`). Dans ce cas, prendre un modèle 1D.
+- **La tuile s'ajuste d'elle-même** : une `--marge-tuile` trop petite pour
+  contenir la grille de recherche est relevée au minimum nécessaire
+  (13 à 15 km pour une zone de quelques dizaines de km), et une tuile qui
+  sortirait du modèle est rognée à son bord, avec un avertissement : les
+  stations au-delà n'ont pas de grille de temps. Une tuile imposée par
+  `--tuile-lat` / `--tuile-lon` n'est pas modifiée, mais elle est refusée
+  si elle ne contient pas la grille de recherche ou si elle sort du modèle.
+  Après construction, le script vérifie encore que le modèle obtenu couvre
+  la grille de recherche : des données manquantes au bord de la tuile
+  peuvent la réduire.
 
 Vérification : recréé avec ce script (`--tuile-lat 44.94 46.73 --tuile-lon
 5.59 8.14 --pas 0.5 --marge 37 --cellule 3.34`), le profil
